@@ -53,6 +53,9 @@ const md = new MarkdownIt({
   }
 })
 
+// 文档里的图片链接不应在阅读内部资料时自动发起外部请求。
+md.disable('image')
+
 // 外链在新标签页打开
 const defaultLinkOpen = md.renderer.rules.link_open || ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options))
 md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
@@ -132,7 +135,10 @@ async function copyContent() {
               <span class="citation-index">{{ item.index ?? index + 1 }}</span>
               <div class="citation-main">
                 <div class="citation-line">
-                  <span class="citation-doc ellipsis" :title="item.doc_name">{{ item.doc_name || '未知文档' }}</span>
+                  <router-link class="citation-doc ellipsis" :title="item.doc_name"
+                    :to="{ name: 'kb-chunks', params: { docId: item.doc_id }, query: { chunk: item.chunk_id, name: item.doc_name, kbId: item.kb_id } }">
+                    {{ item.doc_name || '查看原文' }} ↗
+                  </router-link>
                   <span v-if="item.page_no !== null && item.page_no !== undefined" class="citation-tag">
                     第 {{ item.page_no }} 页
                   </span>
@@ -201,7 +207,7 @@ async function copyContent() {
 .avatar-assistant {
   color: #fff;
   background: var(--brand-gradient);
-  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.26);
+  box-shadow: 0 6px 16px rgba(8, 110, 98, 0.26);
 }
 
 .avatar-user {
@@ -241,7 +247,7 @@ async function copyContent() {
   border-color: transparent;
   background: var(--brand-gradient);
   background-size: 150% 150%;
-  box-shadow: 0 10px 24px rgba(99, 102, 241, 0.26);
+  box-shadow: 0 10px 24px rgba(8, 110, 98, 0.26);
   border-bottom-right-radius: 6px;
 }
 
@@ -357,7 +363,7 @@ async function copyContent() {
   font-size: 12.5px;
   font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
   color: var(--brand-2);
-  background: rgba(139, 92, 246, 0.1);
+  background: rgba(14, 124, 111, 0.1);
   border-radius: 6px;
 }
 
@@ -422,7 +428,7 @@ async function copyContent() {
   padding: 4px 12px;
   font-size: 12px;
   color: var(--text-sub);
-  background: rgba(99, 102, 241, 0.07);
+  background: rgba(8, 110, 98, 0.07);
   border: 1px solid transparent;
   border-radius: 999px;
   cursor: pointer;
@@ -432,7 +438,7 @@ async function copyContent() {
 .citations-toggle:hover {
   color: var(--brand-1);
   border-color: var(--el-color-primary-light-7);
-  background: rgba(99, 102, 241, 0.12);
+  background: rgba(8, 110, 98, 0.12);
 }
 
 .citations-toggle b {
@@ -444,7 +450,7 @@ async function copyContent() {
   height: 6px;
   border-radius: 50%;
   background: var(--brand-gradient);
-  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.16);
+  box-shadow: 0 0 0 3px rgba(14, 124, 111, 0.16);
 }
 
 .citations-arrow {
@@ -560,7 +566,7 @@ async function copyContent() {
 .feedback-btn.is-active {
   color: var(--brand-1);
   border-color: var(--el-color-primary-light-7);
-  background: rgba(99, 102, 241, 0.1);
+  background: rgba(8, 110, 98, 0.1);
 }
 
 .feedback-btn.is-active.is-dislike {

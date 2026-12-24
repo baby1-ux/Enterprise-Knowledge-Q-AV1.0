@@ -1,283 +1,78 @@
 <script setup>
-import { computed, onMounted } from 'vue'
+import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ArrowDown, Collection, ChatDotRound, Grid, Setting } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 
-// 顶部导航 + 主内容区
 const auth = useAuthStore()
-const router = useRouter()
 const route = useRoute()
-
-const navItems = computed(() => {
-  const base = [
-    { label: '对话', path: '/chat', match: ['/chat'] },
-    { label: '知识库', path: '/kb', match: ['/kb'] }
-  ]
-  if (auth.isAdmin) {
-    base.push({ label: '系统管理', path: '/admin', match: ['/admin'] })
-  }
-  return base
-})
-
-// 用户名首字符作为头像
-const avatarText = computed(() => (auth.username || '用').slice(0, 1).toUpperCase())
-
-/** 判断导航高亮（知识库下的文档/分块页同样高亮「知识库」） */
-function isActive(item) {
-  return item.match.some((prefix) => route.path === prefix || route.path.startsWith(`${prefix}/`))
-}
-
-/** 下拉菜单命令 */
-async function handleCommand(command) {
-  if (command !== 'logout') return
+const router = useRouter()
+const nav = [
+  ['/home', '工作台', Grid], ['/kb', '知识库', Collection],
+  ['/chat', '知识问答', ChatDotRound], ['/admin', '系统管理', Setting]
+]
+async function logout() {
   auth.logout()
-  ElMessage.success('已退出登录')
   await router.replace('/login')
 }
-
 onMounted(async () => {
-  // 每次进入布局都回源拉取一次用户信息：
-  // 1. 校验 token 是否仍有效（401 由请求层统一处理并跳登录页）
-  // 2. 刷新 roles / is_admin，兼容「登录后角色被调整」与旧版本 localStorage 无 roles 的情况
   if (!auth.isLoggedIn) return
   try {
     await auth.loadCurrentUser()
+    if (route.meta.requiresAdmin && !auth.isAdmin) router.replace('/home')
   } catch {
-    // 401 已由请求层统一处理（清登录态并跳转登录页）
+    // 请求层处理失效的登录凭证。
   }
 })
 </script>
 
 <template>
-  <div class="main-layout">
-    <header class="app-header">
-      <div class="header-inner">
-        <router-link class="brand" to="/chat">
-          <span class="brand-mark">知</span>
-          <span class="brand-text">
-            <strong>企业知识问答</strong>
-            <em>知识库 · 检索 · 生成</em>
-          </span>
+  <header class="app-header">
+    <div class="header-inner">
+      <router-link class="wordmark" to="/home"><span class="logo-mark"></span>知屿 <small>内部知识库</small></router-link>
+      <nav aria-label="主导航">
+        <router-link v-for="[path,label,icon] in (auth.isAdmin ? nav : nav.slice(0,3))" :key="path"
+          :to="path" :class="{active: route.path.startsWith(path)}">
+          <el-icon><component :is="icon" /></el-icon>{{ label }}
         </router-link>
-
-        <nav class="app-nav">
-          <router-link
-            v-for="item in navItems"
-            :key="item.path"
-            :to="item.path"
-            class="nav-item"
-            :class="{ 'is-active': isActive(item) }"
-          >
-            {{ item.label }}
-          </router-link>
-        </nav>
-
-        <div class="header-right">
-          <div class="user-chip">
-            <span class="user-avatar">{{ avatarText }}</span>
-            <span class="user-name ellipsis">{{ auth.username }}</span>
-            <el-dropdown trigger="click" placement="bottom-end" @command="handleCommand">
-              <span class="user-caret" title="账号操作">▾</span>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-          </div>
-        </div>
-      </div>
-    </header>
-
-    <main class="app-main">
-      <router-view v-slot="{ Component }">
-        <transition name="fade-slide" mode="out-in">
-          <component :is="Component" />
-        </transition>
-      </router-view>
-    </main>
-  </div>
+      </nav>
+      <el-dropdown trigger="click" @command="logout">
+        <button class="user-menu" aria-label="账号菜单">
+          <b>{{ auth.username.slice(0,1).toUpperCase() }}</b>
+          <span class="ellipsis">{{ auth.username }}</span>
+          <small>{{ auth.isAdmin ? '管理员' : '普通用户' }}</small>
+          <el-icon><ArrowDown /></el-icon>
+        </button>
+        <template #dropdown><el-dropdown-menu><el-dropdown-item command="logout">退出登录</el-dropdown-item></el-dropdown-menu></template>
+      </el-dropdown>
+    </div>
+  </header>
+  <main><router-view /></main>
 </template>
 
 <style scoped>
-.main-layout {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
-  min-height: 100dvh;
+.app-header { position: sticky; top: 0; z-index: 100; background: white; border-bottom: 1px solid var(--border-color); }
+.header-inner { max-width:var(--content-max); margin:auto; padding:0 28px; display:flex; align-items:center; justify-content:space-between; height:calc(var(--header-height) - 1px); }
+.wordmark small { font-size:13px; padding-left:13px; margin-left:4px; border-left:1px solid var(--border-strong); color:var(--text-sub); font-weight:500; }
+nav, nav a, .user-menu { display:flex; align-items:center; }
+nav { height:100%; gap:30px; }
+nav a { position:relative; gap:7px; height:100%; color:var(--text-sub); font-weight:500; }
+nav .el-icon { font-size:17px; }
+nav .active, nav a:hover { color:var(--brand-1); }
+nav .active { font-weight:bold; }
+nav .active:after { content:''; position:absolute; bottom:0; width:100%; height:3px; background:var(--brand-1); border-radius:5px 5px 0 0; }
+.user-menu { cursor:pointer; border:none; gap:8px; color:var(--text-main); background:none; padding:0; font-size:14px; }
+.user-menu b { border-radius:50%; background:#d4eee8; color:#075f57; width:32px; line-height:32px; }
+.user-menu span { max-width:100px; }
+.user-menu small { color:var(--brand-1); font-size:11px; background:var(--bg-hover); padding:3px 6px; border-radius:5px; }
+@media(max-width:950px) {
+  nav { gap:16px; }
+  .wordmark small { display:none }
 }
-
-.app-header {
-  position: sticky;
-  top: 0;
-  z-index: 100;
-  backdrop-filter: blur(18px);
-  background: rgba(255, 255, 255, 0.78);
-  border-bottom: 1px solid var(--border-color);
+@media(max-width:760px) {
+  .header-inner { flex-wrap:wrap; padding:0 16px; }
+  nav { order:3; width:100%; justify-content:space-between; height:44px; gap:4px; }
+  nav a { font-size:13px; gap:4px; }
 }
-
-.header-inner {
-  display: flex;
-  align-items: center;
-  gap: 28px;
-  height: var(--header-height);
-  max-width: var(--content-max);
-  margin: 0 auto;
-  padding: 0 28px;
-}
-
-/* 品牌 */
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.brand-mark {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
-  font-size: 17px;
-  font-weight: 700;
-  color: #fff;
-  background: var(--brand-gradient);
-  background-size: 160% 160%;
-  box-shadow: var(--shadow-brand);
-  animation: gradientFlow 6s ease infinite;
-}
-
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-
-.brand-text strong {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text-main);
-  letter-spacing: 0.2px;
-}
-
-.brand-text em {
-  font-style: normal;
-  font-size: 11px;
-  color: var(--text-muted);
-  letter-spacing: 0.6px;
-}
-
-/* 导航 */
-.app-nav {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(99, 102, 241, 0.06);
-}
-
-.nav-item {
-  position: relative;
-  padding: 7px 20px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-sub);
-  border-radius: 999px;
-  transition: all var(--transition-base);
-}
-
-.nav-item:hover {
-  color: var(--brand-1);
-  background: rgba(255, 255, 255, 0.75);
-}
-
-.nav-item.is-active {
-  color: #fff;
-  background: var(--brand-gradient);
-  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.3);
-}
-
-/* 右侧用户区 */
-.header-right {
-  margin-left: auto;
-}
-
-.user-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 12px 5px 5px;
-  border-radius: 999px;
-  background: #fff;
-  border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-xs);
-  transition: box-shadow var(--transition-base), transform var(--transition-base);
-}
-
-.user-chip:hover {
-  box-shadow: var(--shadow-sm);
-  transform: translateY(-1px);
-}
-
-.user-avatar {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  font-size: 13px;
-  font-weight: 700;
-  color: #fff;
-  background: var(--brand-gradient);
-}
-
-.user-name {
-  max-width: 120px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-sub);
-}
-
-.user-caret {
-  cursor: pointer;
-  font-size: 11px;
-  color: var(--text-muted);
-  outline: none;
-  transition: color var(--transition-fast);
-}
-
-.user-caret:hover {
-  color: var(--brand-1);
-}
-
-.app-main {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-@media (max-width: 1023px) {
-  .header-inner {
-    gap: 14px;
-    padding: 0 16px;
-  }
-
-  .brand-text em {
-    display: none;
-  }
-
-  .nav-item {
-    padding: 6px 14px;
-    font-size: 13px;
-  }
-
-  .user-name {
-    display: none;
-  }
-}
+@media(max-width:410px) { nav .el-icon { display:none } .user-menu span { max-width:72px } }
 </style>

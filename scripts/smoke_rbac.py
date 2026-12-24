@@ -1,6 +1,6 @@
-"""RBAC 端到端冒烟测试（真实 MySQL + Milvus + DeepSeek + DashScope）。
+"""RBAC 端到端冒烟测试（本地测试服务）。
 
-覆盖：admin 白名单注册 → 自定义角色 → 用户角色分配 → KB 三档可见范围
+覆盖：管理员审批账号 → 自定义角色 → 用户角色分配 → KB 三档可见范围
      → 角色/人员授权 → 只读拦截 → 检索隔离 → 统计口径
 
 前置：后端已启动，且 captcha.debug_expose 为 true
@@ -9,19 +9,20 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
 
 import requests
 
-BASE = "http://127.0.0.1:8000"
+BASE = "http://127.0.0.1:" + os.getenv("RAG_DEMO_PORT", "8000")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = PROJECT_ROOT / "data" / "samples" / "产品保修政策.md"
 RUN_ID = str(int(time.time()))
 
-# admin 账号固定（需在启动配置的 app.admin_usernames 中登记），staff/viewer 每次运行唯一
-ADMIN = "rbac_admin_smoke"
+# 使用已有测试管理员，禁止通过注册自动提权。
+ADMIN = os.getenv("RAG_SMOKE_ADMIN", "admin")
 STAFF = f"rbac_staff_{RUN_ID}"
 VIEWER = f"rbac_viewer_{RUN_ID}"
 PASSWORD = "abc12345"
@@ -40,8 +41,8 @@ class Client:
         self.session = requests.Session()
         self.headers: dict[str, str] = {}
 
-    def register(self) -> None:
-        """注册（账号已存在时忽略，直接走登录）。"""
+    def register(self) -> int:
+        """注册新的测试账号，返回待审批的用户 ID。"""
         captcha = self.session.get(f"{BASE}/api/auth/captcha", timeout=10).json()["data"]
         response = self.session.post(
             f"{BASE}/api/auth/register",
@@ -54,16 +55,18 @@ class Client:
             },
             timeout=10,
         ).json()
-        if response["code"] != 0 and "已存在" not in response.get("message", ""):
+        if response["code"] != 0:
             fail(f"注册失败（{self.name}）：{response}")
 
-    def login(self) -> None:
+        return response["data"]["id"]
+
+    def login(self, password=PASSWORD) -> None:
         captcha = self.session.get(f"{BASE}/api/auth/captcha", timeout=10).json()["data"]
         response = self.session.post(
             f"{BASE}/api/auth/login",
             json={
                 "username": self.name,
-                "password": PASSWORD,
+                "password": password,
                 "captcha_id": captcha["captcha_id"],
                 "captcha_code": captcha["code"],
             },
@@ -76,20 +79,22 @@ class Client:
 
 def main() -> int:
     admin = Client(ADMIN)
-    admin.register()
-    admin.login()
-    staff = Client(STAFF)
-    staff.register()
-    staff.login()
-    viewer = Client(VIEWER)
-    viewer.register()
-    viewer.login()
-
-    # 1. /me 返回角色
+    password = os.environ.get("RAG_SMOKE_PASSWORD")
+    if not password:
+        fail("请设置本地测试管理员的 RAG_SMOKE_PASSWORD")
+    admin.login(password)
     me = admin.session.get(f"{BASE}/api/auth/me", headers=admin.headers, timeout=10).json()["data"]
-    print(f"[1/10] admin 注册即获 admin 角色：roles={me['roles']} is_admin={me['is_admin']}")
     if not me["is_admin"]:
-        fail("admin 白名单未生效（请确认 config.yaml -> app.admin_usernames 包含该账号）")
+        fail("测试账号没有管理员权限")
+    staff, viewer = Client(STAFF), Client(VIEWER)
+    for candidate in (staff, viewer):
+        uid = candidate.register()
+        response = admin.session.put(
+            f"{BASE}/api/admin/users/{uid}/status", headers=admin.headers, json={"status": "active"}, timeout=10
+        )
+        response.raise_for_status()
+        candidate.login()
+    print("[1/10] 管理员已审批两个测试账号")
 
     # 2. 创建自定义角色并授予 staff 用户
     role = admin.session.post(
@@ -120,7 +125,7 @@ def main() -> int:
 
     # 4. 创建私有 KB 并上传文档，staff / viewer 均看不到
     private_kb = admin.session.post(
-        f"{BASE}/api/kb/", headers=admin.headers, json={"name": "RBAC 私库"}
+        f"{BASE}/api/kb/", headers=admin.headers, json={"name": f"RBAC 私库 {RUN_ID}"}
     ).json()["data"]
     with open(SAMPLE, "rb") as handle:
         response = admin.session.post(
@@ -136,7 +141,7 @@ def main() -> int:
 
     for label, client in (("staff", staff), ("viewer", viewer)):
         kbs = client.session.get(f"{BASE}/api/kb/", headers=client.headers, timeout=10).json()["data"]
-        if kbs:
+        if any(kb["id"] == private_kb["id"] for kb in kbs):
             fail(f"{label} 不应看到 admin 的私有库：{[kb['name'] for kb in kbs]}")
     print("[6/10] staff / viewer 均看不到 admin 的私有库（visibility=private 隔离生效）")
 
@@ -155,6 +160,7 @@ def main() -> int:
     print("[7/10] 私有库改为角色共享并授权（只读）")
 
     kbs = staff.session.get(f"{BASE}/api/kb/", headers=staff.headers, timeout=10).json()["data"]
+    kbs = [kb for kb in kbs if kb["id"] == private_kb["id"]]
     if len(kbs) != 1 or kbs[0]["can_write"]:
         fail(f"staff 应只读可见该库：{kbs}")
     response = staff.session.post(
@@ -170,7 +176,7 @@ def main() -> int:
 
     # 6. 跨库搜索隔离：viewer 搜不到他人分块
     data = viewer.session.get(
-        f"{BASE}/api/kb/chunks/search", headers=viewer.headers, params={"keyword": "保修"}, timeout=10
+        f"{BASE}/api/kb/chunks/search", headers=viewer.headers, params={"keyword": "保修", "kb_ids": [private_kb["id"]]}, timeout=10
     ).json()["data"]
     if data["total"]:
         fail(f"viewer 不应搜到他人分块：{data['total']}")

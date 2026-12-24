@@ -15,8 +15,8 @@ export function createRole({ code, name, description }) {
 }
 
 /** 更新角色 */
-export function updateRole(roleId, { name, description }) {
-  return http.put(`/admin/roles/${roleId}`, { name, description: description || '' })
+export function updateRole(roleId, { code, name, description }) {
+  return http.put(`/admin/roles/${roleId}`, { code, name, description: description || '' })
 }
 
 /** 删除角色 */

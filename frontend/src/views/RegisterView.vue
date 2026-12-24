@@ -69,14 +69,14 @@ async function handleSubmit() {
 
   submitting.value = true
   try {
-    await auth.register({
+    const account = await auth.register({
       username: form.username.trim(),
       password: form.password,
       confirm_password: form.confirm_password,
       captcha_id: form.captcha_id,
       captcha_code: form.captcha_code.trim()
     })
-    ElMessage.success('注册成功，请使用新账号登录')
+    ElMessage.success(account.status === 'pending' ? '已提交申请，请等待管理员批准后登录' : '注册成功，请登录')
     await router.push('/login')
   } catch (error) {
     ElMessage.error(error?.message || '注册失败，请稍后重试')
@@ -90,35 +90,18 @@ async function handleSubmit() {
 
 <template>
   <div class="auth-page">
-    <!-- 左侧品牌介绍区 -->
     <section class="auth-brand">
-      <div class="brand-orb orb-1"></div>
-      <div class="brand-orb orb-2"></div>
-      <div class="brand-orb orb-3"></div>
-
       <div class="brand-content">
-        <div class="brand-badge">RAG · 企业内容知识问答</div>
-        <h1 class="brand-title">
-          三步拥有自己的知识助手
-          <span>UPLOAD · PARSE · ASK</span>
-        </h1>
-        <p class="brand-slogan">
-          创建知识库、上传离线文档、配置切块与检索方式，随后即可在对话页勾选知识库开始提问，答案自动附带引用来源。
-        </p>
-        <ul class="brand-points">
-          <li>支持 PDF / PPT / Markdown / 图片 / DOCX</li>
-          <li>切块大小与重叠大小可自定义</li>
-          <li>稠密检索与混合检索自由切换</li>
-        </ul>
+        <div class="wordmark"><span class="logo-mark"></span>知屿</div>
+        <h1>团队知识库</h1>
+        <p>查找内部资料，随时核对答案的出处。</p>
       </div>
     </section>
-
-    <!-- 右侧毛玻璃表单卡片 -->
     <section class="auth-panel">
       <div class="auth-card">
         <div class="auth-card-head">
-          <h2 class="auth-card-title">创建账号</h2>
-          <p class="auth-card-sub">注册后即可创建知识库并开始对话</p>
+          <h2 class="auth-card-title">申请加入团队</h2>
+          <p class="auth-card-sub">管理员批准后，即可查看团队共享的资料</p>
         </div>
 
         <el-form
@@ -130,11 +113,11 @@ async function handleSubmit() {
           @keyup.enter="handleSubmit"
           @submit.prevent
         >
-          <el-form-item prop="username">
+          <el-form-item prop="username" label="账号">
             <el-input v-model="form.username" size="large" placeholder="请输入账号" autocomplete="username" clearable />
           </el-form-item>
 
-          <el-form-item prop="password">
+          <el-form-item prop="password" label="密码">
             <el-input
               v-model="form.password"
               type="password"
@@ -145,7 +128,7 @@ async function handleSubmit() {
             />
           </el-form-item>
 
-          <el-form-item prop="confirm_password">
+          <el-form-item prop="confirm_password" label="确认密码">
             <el-input
               v-model="form.confirm_password"
               type="password"
@@ -156,12 +139,12 @@ async function handleSubmit() {
             />
           </el-form-item>
 
-          <el-form-item prop="captcha_code">
+          <el-form-item prop="captcha_code" label="图形验证码">
             <CaptchaInput ref="captchaRef" v-model:code="form.captcha_code" v-model:captcha-id="form.captcha_id" />
           </el-form-item>
 
           <el-button type="primary" class="auth-submit btn-gradient" :loading="submitting" @click="handleSubmit">
-            注 册
+            提交申请
           </el-button>
         </el-form>
 

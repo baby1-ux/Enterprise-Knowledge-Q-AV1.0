@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Iterator, Sequence
 
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 from ..core.config import Settings, settings as current_settings
 from ..core.errors import NotFoundError, ValidationError
 from ..core.logging import get_logger
-from ..db.models import ChatMessage, ChatSession, Document, KnowledgeBase, User
+from ..db.models import ChatMessage, ChatSession, Chunk, Document, KnowledgeBase, User
 from ..db.session import session_scope
 from ..schemas.common import format_datetime
 from .llm import LLMClient, LLMError, get_llm
@@ -111,6 +112,7 @@ class ChatService:
         result = []
         for session in sessions:
             item = session_to_dict(session)
+            item["kb_ids"] = [kid for kid in session.kb_ids_list if kid in accessible]
             item["kb_names"] = [name_map[item_id] for item_id in session.kb_ids_list if item_id in name_map]
             result.append(item)
         return result
@@ -151,8 +153,8 @@ class ChatService:
 
         if payload.name is not None:
             session.name = payload.name
-        if payload.kb_ids is not None:
-            session.kb_ids = self.perm.filter_readable_kb_ids(payload.kb_ids)
+        chosen_ids = payload.kb_ids if payload.kb_ids is not None else session.kb_ids_list
+        session.kb_ids = self.perm.filter_readable_kb_ids(chosen_ids)
         if payload.model is not None:
             session.model = self._resolve_model(payload.model, session.model)
         if payload.temperature is not None:
@@ -182,11 +184,15 @@ class ChatService:
         """列出会话消息（按时间正序）。"""
         assert self.db is not None
         session = self.get_session(session_id)
-        return list(
-            self.db.scalars(
-                select(ChatMessage).where(ChatMessage.session_id == session.id).order_by(ChatMessage.id.asc())
-            ).all()
-        )
+        messages = self.db.scalars(
+            select(ChatMessage).where(ChatMessage.session_id == session.id).order_by(ChatMessage.id.asc())
+        ).all()
+        return self._visible_messages(messages, self.perm.accessible_kb_ids())
+
+    @staticmethod
+    def _visible_messages(messages, allowed):
+        """授权撤销后，不再展示、导出或向模型发送带有相关引用的旧回答。"""
+        return [msg for msg in messages if all(c.get("kb_id") in allowed for c in (msg.citations or []))]
 
     def feedback_message(self, message_id: int, feedback: str | None) -> ChatMessage:
         """对助手消息提交反馈（like / dislike / 取消）。"""
@@ -200,6 +206,8 @@ class ChatService:
         if message.role != "assistant":
             raise ValidationError("只能对助手的回答提交反馈")
 
+        if not self._visible_messages([message], self.perm.accessible_kb_ids()):
+            raise NotFoundError("消息不存在")
         message.feedback = feedback
         self.db.commit()
         self.db.refresh(message)
@@ -210,12 +218,7 @@ class ChatService:
         """把会话导出为 Markdown 文本（含引用来源与模型参数）。"""
         assert self.db is not None
         session = self.get_session(session_id)
-        messages = list(
-            self.db.scalars(
-                select(ChatMessage).where(ChatMessage.session_id == session.id).order_by(ChatMessage.id.asc())
-            ).all()
-        )
-
+        messages = self.list_messages(session_id)
         kb_names = self.kb_names_for(session.kb_ids_list)
         lines: list[str] = [
             f"# {session.name}",
@@ -302,7 +305,8 @@ class ChatService:
         本方法自行管理数据库会话，避免长连接期间请求级会话被回收。
         每次请求进入时再次校验 KB 权限，防止历史会话里的 KB 被取消授权。
         """
-        if not self.llm.configured:
+        offline = self.settings.llm.provider == "extractive"
+        if not offline and not self.llm.configured:
             yield "error", {
                 "message": "未配置 DeepSeek API Key，请在 config.yaml 的 llm.api_key（或环境变量 DEEPSEEK_API_KEY）中填写后重试"
             }
@@ -385,6 +389,20 @@ class ChatService:
             else:
                 retrieval_warning = "未选择知识库"
 
+            # 数据库为最终依据，避免已停用、已删除或尚未同步的向量泄漏旧内容。
+            if retrieved:
+                rows = db.scalars(select(Chunk).where(
+                    Chunk.id.in_([hit.chunk_id for hit in retrieved]),
+                    Chunk.kb_id.in_(kb_ids), Chunk.enabled.is_(True),
+                ))
+                current = {(c.id, c.kb_id, c.document_id): c.content for c in rows}
+                retrieved = [
+                    replace(hit, content=current[key]) for hit in retrieved
+                    if (key := (hit.chunk_id, hit.kb_id, hit.doc_id)) in current
+                ]
+            if offline:
+                from .extractive import extract_passages
+                retrieved = extract_passages(question, retrieved)
             citations = self._build_citations(db, retrieved)
             if citations:
                 yield "retrieval", {"chunks": citations}
@@ -426,13 +444,14 @@ class ChatService:
                     logger.warning("保存部分回答失败", exc_info=True)
 
             try:
-                for delta in self.llm.stream_chat(
+                stream = self.llm.stream_chat(
                     messages,
                     model=model,
                     temperature=temperature,
                     top_p=top_p,
                     max_tokens=max_tokens,
-                ):
+                ) if not offline else self._excerpts(retrieved, kb_ids)
+                for delta in stream:
                     if not delta:
                         continue
                     answer_parts.append(delta)
@@ -475,6 +494,17 @@ class ChatService:
             }
 
     # ------------------------------------------------------------------ 内部方法
+    @staticmethod
+    def _excerpts(chunks, kb_ids):
+        if not kb_ids:
+            yield "请先选择一个可以访问的知识库。"
+        elif not chunks:
+            yield "没有找到匹配的原文。请换用文档中的关键词，或检查所选知识库。"
+        else:
+            yield "**本地检索 · 原文摘录**"
+            for index, item in enumerate(chunks, 1):
+                yield f"\n\n[{index}] {item.content}"
+
     def _load_history(self, db: Session, session_id: int, rounds: int) -> list[dict]:
         """读取最近 N 轮历史对话（不含当前问题）。"""
         if rounds <= 0:
@@ -487,6 +517,7 @@ class ChatService:
                 .limit(rounds * 2)
             ).all()
         )
+        messages = self._visible_messages(messages, PermissionService(db, self.current_user).accessible_kb_ids())
         messages.reverse()
         return [{"role": message.role, "content": message.content} for message in messages if message.content]
 

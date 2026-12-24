@@ -95,6 +95,8 @@ class PermissionAdminService:
             raise NotFoundError("角色不存在")
         if role.is_system:
             raise ValidationError(f"系统内置角色「{role.name}」不可删除")
+        if self.db.scalar(select(UserRole.user_id).where(UserRole.role_id == role_id)):
+            raise ValidationError("请先为该角色下的用户重新分配角色")
         self.db.delete(role)
         self.db.commit()
         logger.info("删除角色成功：id=%s code=%s", role.id, role.code)
@@ -152,6 +154,7 @@ class PermissionAdminService:
                 {
                     "id": user.id,
                     "username": user.username,
+                    "status": user.status,
                     "roles": perm.role_codes(),
                     "role_names": self._role_names_for(perm.role_codes()),
                     "is_admin": perm.is_admin(),
@@ -175,7 +178,7 @@ class PermissionAdminService:
             raise NotFoundError("用户不存在")
 
         valid_ids = set(self.db.scalars(select(Role.id)).all())
-        cleaned = [int(rid) for rid in (role_ids or []) if int(rid) in valid_ids]
+        cleaned = sorted(valid_ids.intersection(role_ids))
         # 至少保留一个角色，避免出现无任何角色的用户
         if not cleaned:
             raise ValidationError("请至少为用户保留一个角色")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -38,7 +39,7 @@ class AppConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = 8000
     debug: bool = True
-    secret_key: str = "rag-qa-system-secret-key"
+    secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     access_token_expire_minutes: int = 1440
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
     upload_dir: str = "data/uploads"
@@ -47,8 +48,7 @@ class AppConfig(BaseModel):
     max_upload_size_mb: int = 50
     login_max_attempts: int = Field(default=5, description="同一账号连续登录失败次数上限，达到后锁定")
     login_lock_minutes: int = Field(default=10, description="登录失败达到上限后的锁定时长（分钟）")
-    # 注册时自动授予 admin 角色的账号（与现有用户隔离，便于首部署引导）
-    admin_usernames: list[str] = Field(default_factory=list, description="注册即授予管理员角色的账号白名单")
+    require_approval: bool = True
     allowed_extensions: list[str] = Field(
         default_factory=lambda: [
             ".pdf",
@@ -324,6 +324,8 @@ def load_settings(config_file: str | Path | None = None) -> Settings:
             raw = yaml.safe_load(f) or {}
     raw = _expand_env(raw)
 
+    if not raw.get("app", {}).get("secret_key"):
+        raw.get("app", {}).pop("secret_key", None)
     settings = Settings(**raw)
     settings.project_root = PROJECT_ROOT
 

@@ -41,26 +41,31 @@ class RoleOut(BaseModel):
     kb_count: int = 0
 
 
+class Grant(BaseModel):
+    can_read: bool = True
+    can_write: bool = False
+
+
+class KbGrant(Grant):
+    kb_id: int
+
+
+class RoleGrant(Grant):
+    role_id: int
+
+
+class MemberGrant(Grant):
+    user_id: int
+
+
+def readable_grants(items, key: str) -> list[dict]:
+    """未勾选可读即移除该项，写权限必须以可读为前提。"""
+    grants = {getattr(item, key): item.model_dump() for item in items if item.can_read}
+    return list(grants.values())
+
+
 class RoleKbsUpdate(BaseModel):
-    """为角色批量分配知识库（读/写权限位）。"""
-
-    grants: list[dict] = Field(default_factory=list, description="[{kb_id, can_read, can_write}]，未列出的知识库将被移除")
-
-    @field_validator("grants")
-    @classmethod
-    def check_grants(cls, value: list[dict]) -> list[dict]:
-        normalized: list[dict] = []
-        for item in value:
-            if not isinstance(item, dict) or "kb_id" not in item:
-                raise ValueError("grants 每项必须包含 kb_id")
-            normalized.append(
-                {
-                    "kb_id": int(item["kb_id"]),
-                    "can_read": bool(item.get("can_read", True)),
-                    "can_write": bool(item.get("can_write", False)),
-                }
-            )
-        return normalized
+    grants: list[KbGrant]
 
 
 class UserRolesUpdate(BaseModel):
@@ -76,6 +81,7 @@ class UserListItem(BaseModel):
     username: str
     roles: list[str] = Field(default_factory=list)
     role_names: list[str] = Field(default_factory=list)
+    status: str
     is_admin: bool = False
     kb_count: int = 0
     created_at: str | None = None
@@ -103,8 +109,8 @@ class KbPermissionOut(BaseModel):
 class KbPermissionUpdate(BaseModel):
     """更新知识库授权。"""
 
-    role_grants: list[dict] = Field(default_factory=list, description="[{role_id, can_read, can_write}]")
-    member_grants: list[dict] = Field(default_factory=list, description="[{user_id, can_read, can_write}]")
+    role_grants: list[RoleGrant] = Field(default_factory=list, description="[{role_id, can_read, can_write}]")
+    member_grants: list[MemberGrant] = Field(default_factory=list, description="[{user_id, can_read, can_write}]")
 
 
 __all__ = [

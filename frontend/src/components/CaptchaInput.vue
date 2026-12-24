@@ -84,7 +84,7 @@ defineExpose({ refresh })
   padding: 0;
   overflow: hidden;
   cursor: pointer;
-  background: linear-gradient(135deg, #f7f6ff 0%, #efeefe 100%);
+  background: linear-gradient(135deg, #f4faf8 0%, #e5f1ee 100%);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-xs);
   transition: all var(--transition-fast);
@@ -92,7 +92,7 @@ defineExpose({ refresh })
 
 .captcha-image-btn:hover {
   border-color: var(--el-color-primary-light-5);
-  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.16);
+  box-shadow: 0 6px 16px rgba(8, 110, 98, 0.16);
 }
 
 .captcha-image-btn:disabled {
@@ -118,7 +118,7 @@ defineExpose({ refresh })
   place-items: center;
   font-size: 11px;
   color: #fff;
-  background: rgba(99, 102, 241, 0.72);
+  background: rgba(8, 110, 98, 0.72);
   opacity: 0;
   transition: opacity var(--transition-base);
 }

@@ -1,5 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { http } from '@/api/request'
+import { listKnowledgeBases } from '@/api/kb'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -16,7 +18,22 @@ import {
 const router = useRouter()
 const auth = useAuthStore()
 
-const activeTab = ref('roles')
+const activeTab = ref('users')
+const statusText = { pending: '待审核', active: '正常', disabled: '已停用' }
+
+async function changeStatus(user) {
+  const disable = user.status === 'active'
+  const action = disable ? '停用' : user.status === 'pending' ? '批准' : '恢复'
+  try {
+    await ElMessageBox.confirm('确认' + action + '账号「' + user.username + '」？', '账号管理',
+      { confirmButtonText: action, cancelButtonText: '取消' })
+    await http.put('/admin/users/' + user.id + '/status', { status: disable ? 'disabled' : 'active' })
+    await loadUsers()
+    ElMessage.success('已' + action + '该账号')
+  } catch (error) {
+    if (error?.message) ElMessage.error(error.message)
+  }
+}
 
 const roles = ref([])
 const users = ref([])
@@ -60,9 +77,7 @@ function openCreateRole() {
 }
 
 function openEditRole(role) {
-  if (role.is_system) {
-    ElMessage.warning('系统内置角色不可编辑（仅可修改名称/说明）')
-  }
+  if (role.is_system) return
   roleEditingId.value = role.id
   Object.assign(roleForm, {
     code: role.code,
@@ -78,7 +93,7 @@ async function submitRole() {
   if (!valid) return
   try {
     if (roleEditingId.value) {
-      await updateRole(roleEditingId.value, { name: roleForm.name, description: roleForm.description })
+      await updateRole(roleEditingId.value, { code: roleForm.code, name: roleForm.name, description: roleForm.description })
       ElMessage.success('角色已更新')
     } else {
       await createRole({ code: roleForm.code, name: roleForm.name, description: roleForm.description })
@@ -116,32 +131,26 @@ async function removeRole(role) {
 
 /** 给角色批量分配知识库 */
 const rolePermDialog = ref({ visible: false, role: null, kbs: [] })
-const kbsOfRole = ref([])
 const roleGrantMap = ref({})
 
 async function openRolePermission(role) {
-  rolePermDialog.value = { visible: true, role, kbs: [] }
-  kbsOfRole.value = []
-  roleGrantMap.value = {}
-  // 简化为：从所有用户 KB 中收集（管理员视角所有 KB），再加载当前角色已授权的 KB
   try {
-    const allUsersData = await listUsers()
-    const seen = new Set()
-    const candidates = []
-    for (const user of allUsersData) {
-      // 拉取用户的可访问 KB（接口不支持，我们直接通过 user-list 提示用户去 KbManageView 设置）
-    }
-    // 简化版：从 /api/kb/ 拉取当前 admin 的可访问列表（包含所有用户 KB）
-    const { listKnowledgeBases } = await import('@/api/kb')
-    const kbs = await listKnowledgeBases('')
-    rolePermDialog.value.kbs = Array.isArray(kbs) ? kbs : []
-    // 初始：全部未授权（管理员可勾选）
-    for (const kb of kbs) {
-      roleGrantMap.value[kb.id] = { can_read: true, can_write: false }
-    }
+    const [kbs, grants] = await Promise.all([
+      listKnowledgeBases(),
+      http.get('/admin/roles/' + role.id + '/kbs')
+    ])
+    roleGrantMap.value = Object.fromEntries(grants.map(g => [g.kb_id, g]))
+    rolePermDialog.value = { visible: true, role, kbs: kbs.filter(kb => kb.visibility === 'role') }
   } catch (error) {
     ElMessage.error(error?.message || '加载失败')
   }
+}
+
+function changeGrant(id, field, value) {
+  const grant = roleGrantMap.value[id] ||= { can_read: false, can_write: false }
+  grant[field] = value
+  if (field === 'can_write' && value) grant.can_read = true
+  if (!grant.can_read) grant.can_write = false
 }
 
 async function saveRolePermission() {
@@ -178,12 +187,6 @@ async function loadUsers() {
   }
 }
 
-const roleIdToCode = computed(() => {
-  const map = {}
-  roles.value.forEach((r) => (map[r.id] = r.code))
-  return map
-})
-
 function openUserRoles(user) {
   userEditingId.value = user.id
   // 由 role_codes 反查 role_id
@@ -199,7 +202,7 @@ async function saveUserRoles() {
     await assignUserRoles(userEditingId.value, userSelectedRoleIds.value)
     ElMessage.success('用户角色已更新')
     userDialogVisible.value = false
-    await loadUsers()
+    await Promise.all([loadUsers(), loadRoles()])
   } catch (error) {
     ElMessage.error(error?.message || '保存失败')
   }
@@ -226,7 +229,7 @@ onMounted(async () => {
     <div class="page-head">
       <div>
         <h1 class="page-title">系统管理</h1>
-        <p class="page-subtitle">仅管理员可访问，用于管理角色与用户授权</p>
+        <p class="page-subtitle">审批新成员，管理账号状态和知识库访问权限</p>
       </div>
     </div>
 
@@ -253,37 +256,45 @@ onMounted(async () => {
           </el-table-column>
           <el-table-column label="操作" min-width="220" align="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditRole(row)">编辑</el-button>
-              <el-button link type="primary" size="small" @click="openRolePermission(row)">知识库授权</el-button>
+              <el-button link type="primary" size="small" :disabled="row.is_system" @click="openEditRole(row)">编辑</el-button>
+              <el-button link type="primary" size="small" v-if="row.code !== 'admin'" @click="openRolePermission(row)">知识库授权</el-button>
               <el-button link type="danger" size="small" :disabled="row.is_system" @click="removeRole(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
       </el-tab-pane>
 
-      <el-tab-pane label="用户管理" name="users">
+      <el-tab-pane :label="'用户管理 · ' + users.length" name="users">
         <el-table v-loading="loading" :data="users" border>
           <el-table-column prop="id" label="ID" width="70" />
           <el-table-column prop="username" label="账号" min-width="140" />
           <el-table-column label="角色" min-width="200">
             <template #default="{ row }">
-              <el-tag v-for="code in row.roles || []" :key="code" size="small" effect="plain" class="user-role-tag">
+              <el-tag v-for="code in row.role_names || []" :key="code" size="small" effect="plain" class="user-role-tag">
                 {{ code }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="管理员" width="90" align="center">
+          <el-table-column label="状态" width="100">
             <template #default="{ row }">
-              <el-tag v-if="row.is_admin" type="warning" size="small" effect="dark">admin</el-tag>
+              <el-tag :type="row.status === 'active' ? 'success' : row.status === 'pending' ? 'warning' : 'info'">
+                {{ statusText[row.status] }}
+              </el-tag>
             </template>
           </el-table-column>
           <el-table-column label="知识库数" width="100" align="center">
             <template #default="{ row }">{{ row.kb_count ?? 0 }}</template>
           </el-table-column>
           <el-table-column prop="created_at" label="注册时间" min-width="160" />
-          <el-table-column label="操作" min-width="100" align="right">
+          <el-table-column label="操作" width="175" fixed="right" align="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openUserRoles(row)">分配角色</el-button>
+              <span v-if="row.id === auth.user?.id">当前账号</span>
+              <template v-else>
+                <el-button link type="primary" @click="openUserRoles(row)">分配角色</el-button>
+                <el-button link :type="row.status === 'active' ? 'danger' : 'primary'" @click="changeStatus(row)">
+                  {{ row.status === 'active' ? '停用' : row.status === 'pending' ? '批准' : '恢复' }}
+                </el-button>
+              </template>
             </template>
           </el-table-column>
         </el-table>
@@ -323,7 +334,7 @@ onMounted(async () => {
       :close-on-click-modal="false"
       append-to-body
     >
-      <p class="form-hint">勾选后，该角色下全部用户可按对应权限访问本知识库</p>
+      <p class="form-hint">仅列出可见范围为「角色共享」的知识库。取消可读将同时撤销写入权限。</p>
       <el-table :data="rolePermDialog.kbs" size="small" border max-height="420">
         <el-table-column prop="name" label="知识库" min-width="160" />
         <el-table-column label="所有者" min-width="100">
@@ -335,7 +346,7 @@ onMounted(async () => {
           <template #default="{ row }">
             <el-checkbox
               :model-value="roleGrantMap[row.id]?.can_read"
-              @update:model-value="(val) => { if (!roleGrantMap[row.id]) roleGrantMap[row.id] = {}; roleGrantMap[row.id].can_read = val }"
+              @update:model-value="(val) => changeGrant(row.id, 'can_read', val)"
             />
           </template>
         </el-table-column>
@@ -343,7 +354,7 @@ onMounted(async () => {
           <template #default="{ row }">
             <el-checkbox
               :model-value="roleGrantMap[row.id]?.can_write"
-              @update:model-value="(val) => { if (!roleGrantMap[row.id]) roleGrantMap[row.id] = {}; roleGrantMap[row.id].can_write = val }"
+              @update:model-value="(val) => changeGrant(row.id, 'can_write', val)"
             />
           </template>
         </el-table-column>

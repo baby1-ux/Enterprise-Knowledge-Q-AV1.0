@@ -75,40 +75,8 @@ class PermissionService:
         """返回当前用户可访问的全部知识库 ID（含 own + 角色授权 + 人员直授 + visibility=all）。"""
         if self._accessible_kb_ids_cache is not None:
             return self._accessible_kb_ids_cache
-        if self.is_admin():
-            ids = set(
-                int(value) for value in self.db.scalars(select(KnowledgeBase.id)).all()
-            )
-            self._accessible_kb_ids_cache = ids
-            return ids
-
-        role_ids = self._role_ids()
-        conditions = [
-            KnowledgeBase.user_id == self.user.id,
-            KnowledgeBase.visibility == ALL_VIS,
-        ]
-        if role_ids:
-            conditions.append(
-                and_(
-                    KnowledgeBase.visibility == ROLE_VIS,
-                    KnowledgeBase.id.in_(
-                        select(KnowledgeBaseRole.kb_id).where(
-                            KnowledgeBaseRole.role_id.in_(role_ids)
-                        )
-                    ),
-                )
-            )
-        conditions.append(
-            KnowledgeBase.id.in_(
-                select(KnowledgeBaseMember.kb_id).where(
-                    KnowledgeBaseMember.user_id == self.user.id
-                )
-            )
-        )
-        rows = self.db.execute(
-            select(KnowledgeBase.id).where(or_(*conditions))
-        ).all()
-        self._accessible_kb_ids_cache = {int(row[0]) for row in rows}
+        query = select(KnowledgeBase.id).where(self.accessible_kb_query())
+        self._accessible_kb_ids_cache = set(self.db.scalars(query))
         return self._accessible_kb_ids_cache
 
     def accessible_kb_query(self):
@@ -132,7 +100,7 @@ class PermissionService:
                     KnowledgeBase.visibility == ROLE_VIS,
                     KnowledgeBase.id.in_(
                         select(KnowledgeBaseRole.kb_id).where(
-                            KnowledgeBaseRole.role_id.in_(role_ids)
+                            KnowledgeBaseRole.role_id.in_(role_ids), KnowledgeBaseRole.can_read.is_(True)
                         )
                     ),
                 )
@@ -140,7 +108,7 @@ class PermissionService:
         conditions.append(
             KnowledgeBase.id.in_(
                 select(KnowledgeBaseMember.kb_id).where(
-                    KnowledgeBaseMember.user_id == self.user.id
+                    KnowledgeBaseMember.user_id == self.user.id, KnowledgeBaseMember.can_read.is_(True)
                 )
             )
         )
@@ -156,8 +124,6 @@ class PermissionService:
             return True
         if kb.visibility == ROLE_VIS:
             role_ids = self._role_ids()
-            if not role_ids:
-                return False
             granted = (
                 self.db.scalar(
                     select(func.count(KnowledgeBaseRole.kb_id)).where(
@@ -173,17 +139,18 @@ class PermissionService:
         return self._member_can(kb, "can_read")
 
     def can_write(self, kb: KnowledgeBase) -> bool:
-        """是否有权管理（上传文档 / 编辑 / 删除 KB 与文档 / 编辑分块 / 启停分块）。"""
+        """是否有权管理（上传文档 / 编辑 / 删除文档 / 编辑分块 / 启停分块）。"""
         if self.is_admin() or kb.user_id == self.user.id:
             return True
         role_ids = self._role_ids()
-        if role_ids:
+        if role_ids and kb.visibility == ROLE_VIS:
             granted = (
                 self.db.scalar(
                     select(func.count(KnowledgeBaseRole.kb_id)).where(
                         KnowledgeBaseRole.kb_id == kb.id,
                         KnowledgeBaseRole.role_id.in_(role_ids),
                         KnowledgeBaseRole.can_write.is_(True),
+                        KnowledgeBaseRole.can_read.is_(True),
                     )
                 )
                 or 0
@@ -198,6 +165,7 @@ class PermissionService:
                 select(func.count(KnowledgeBaseMember.kb_id)).where(
                     KnowledgeBaseMember.kb_id == kb.id,
                     KnowledgeBaseMember.user_id == self.user.id,
+                    KnowledgeBaseMember.can_read.is_(True),
                     getattr(KnowledgeBaseMember, action).is_(True),
                 )
             )

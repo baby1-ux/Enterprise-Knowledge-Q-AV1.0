@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
   max-width: 92vw;
   background: #fff;
   border-left: 1px solid var(--border-color);
-  box-shadow: -14px 0 40px rgba(99, 102, 241, 0.14);
+  box-shadow: -14px 0 40px rgba(8, 110, 98, 0.14);
 }
 
 .param-panel-head {
@@ -310,8 +310,8 @@ onBeforeUnmount(() => {
 .reasoner-tip {
   margin-top: -6px;
   border-radius: 12px;
-  background: rgba(99, 102, 241, 0.08);
-  border: 1px solid rgba(99, 102, 241, 0.18);
+  background: rgba(8, 110, 98, 0.08);
+  border: 1px solid rgba(8, 110, 98, 0.18);
 }
 
 .param-head {
@@ -339,7 +339,7 @@ onBeforeUnmount(() => {
   font-weight: 700;
   text-align: center;
   color: var(--brand-1);
-  background: rgba(99, 102, 241, 0.1);
+  background: rgba(8, 110, 98, 0.1);
   border-radius: 999px;
 }
 

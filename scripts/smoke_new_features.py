@@ -1,19 +1,20 @@
-"""新功能端到端冒烟测试（真实 MySQL + Milvus + DeepSeek + DashScope）。
+"""新功能端到端冒烟测试（本地测试服务）。
 
 覆盖：注册/登录 → 统计 → 批量上传（含失败项）→ 跨库分块搜索 → 知识库名称搜索
-     → 建会话 → 流式问答（真实大模型）→ 消息反馈 → 导出 Markdown
+     → 建会话 → 流式问答→ 消息反馈 → 导出 Markdown
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
 import requests
 
-BASE = "http://127.0.0.1:8000"
+BASE = "http://127.0.0.1:" + os.getenv("RAG_DEMO_PORT", "8000")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = PROJECT_ROOT / "data" / "samples" / "产品保修政策.md"
 SAMPLE2 = PROJECT_ROOT / "data" / "samples" / "售后服务规范.txt"
@@ -43,6 +44,18 @@ def main() -> int:
     ).json()
     if register["code"] != 0:
         fail(f"注册失败：{register}")
+    if register["data"].get("status") == "pending":
+        from smoke_rbac import ADMIN, Client
+        password = os.getenv("RAG_SMOKE_PASSWORD")
+        if not password:
+            fail("请设置本地测试管理员的 RAG_SMOKE_PASSWORD")
+        admin = Client(ADMIN)
+        admin.login(password)
+        response = session.put(
+            f"{BASE}/api/admin/users/{register['data']['id']}/status",
+            headers=admin.headers, json={"status": "active"}, timeout=10,
+        )
+        response.raise_for_status()
     print(f"[1/9] 注册成功：{username}")
 
     # 2. 登录
@@ -62,11 +75,11 @@ def main() -> int:
     headers = {"Authorization": f"Bearer {login['data']['access_token']}"}
     print("[2/9] 登录成功")
 
-    # 3. 统计（空数据）
-    stats = session.get(f"{BASE}/api/system/stats", headers=headers, timeout=10).json()["data"]
-    if stats["knowledge_base_count"] != 0:
-        fail(f"新用户统计应为 0：{stats}")
-    print(f"[3/9] 统计接口正常（新用户全部为 0）")
+    # 3. 新账号可能已有全员共享文档，按初始统计量检查增量。
+    baseline = session.get(f"{BASE}/api/system/stats", headers=headers, timeout=10).json()["data"]
+    if baseline["session_count"] or baseline["answer_count"]:
+        fail(f"新用户不应有历史对话：{baseline}")
+    print("[3/9] 新用户统计正常")
 
     # 4. 批量上传：2 个合法文件 + 1 个非法文件
     kb = session.post(f"{BASE}/api/kb/", headers=headers, json={"name": "冒烟测试库"}, timeout=10).json()["data"]
@@ -113,7 +126,7 @@ def main() -> int:
         fail(f"知识库名称搜索异常：{kb_search}")
     print(f"[7/9] 知识库名称搜索命中：{kb_search[0]['name']}")
 
-    # 8. 建会话 + 流式问答（真实 DeepSeek）
+    # 8. 建会话 + 流式问答
     chat_session = session.post(
         f"{BASE}/api/chat/sessions", headers=headers, json={"kb_ids": [kb["id"]], "name": "冒烟会话"}, timeout=10
     ).json()["data"]
@@ -186,8 +199,8 @@ def main() -> int:
     # 统计复核
     stats = session.get(f"{BASE}/api/system/stats", headers=headers, timeout=10).json()["data"]
     print(f"      统计复核：{stats}")
-    assert stats["knowledge_base_count"] == 1
-    assert stats["document_count"] == 2
+    assert stats["knowledge_base_count"] == baseline["knowledge_base_count"] + 1
+    assert stats["document_count"] == baseline["document_count"] + 2
     assert stats["answer_count"] == 1
     assert stats["today_answer_count"] == 1
 

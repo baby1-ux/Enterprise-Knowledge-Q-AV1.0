@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getKbPermission, listRoles, listUsers, updateKbPermission } from '@/api/permission'
+import { getKbPermission, updateKbPermission } from '@/api/permission'
 
 const props = defineProps({
   kb: { type: Object, required: true }
@@ -20,13 +20,10 @@ const roleGrantMap = ref({})
 const memberGrantMap = ref({})
 
 const visibilityOptions = [
-  { value: 'private', label: '私有：仅所有者可访问' },
+  { value: 'private', label: '私有或指定人员' },
   { value: 'role', label: '角色共享：被授权角色可读' },
   { value: 'all', label: '全员只读：登录即可检索' }
 ]
-
-/** 真实可用的角色列表（剔除 owner 自身在 user 列表中的干扰；这里都展示） */
-const roleList = computed(() => roles.value.filter((r) => r.code !== 'admin' || true))
 
 /** 用户下拉候选：所有用户，便于直授 */
 const userOptions = computed(() => users.value.map((u) => ({ value: u.id, label: u.username })))
@@ -52,11 +49,9 @@ function syncFromPermission() {
 async function loadData() {
   loading.value = true
   try {
-    const [permData, roleData, userData] = await Promise.all([
-      getKbPermission(props.kb.id),
-      listRoles(),
-      listUsers()
-    ])
+    const permData = await getKbPermission(props.kb.id)
+    const roleData = permData.available_roles
+    const userData = permData.available_users.filter(u => u.id !== props.kb.owner_id)
     permissionData.value = {
       roles: Array.isArray(permData?.roles) ? permData.roles : [],
       members: Array.isArray(permData?.members) ? permData.members : []
@@ -66,6 +61,7 @@ async function loadData() {
     users.value = Array.isArray(userData) ? userData : []
     syncFromPermission()
   } catch (error) {
+    emit('close')
     ElMessage.error(error?.message || '加载授权信息失败')
   } finally {
     loading.value = false
@@ -74,12 +70,18 @@ async function loadData() {
 
 function setRolePermission(roleId, field, value) {
   ensureRolePerm(roleId)
-  roleGrantMap.value[roleId][field] = value
+  const grant = roleGrantMap.value[roleId]
+  grant[field] = value
+  if (field === 'can_write' && value) grant.can_read = true
+  if (!grant.can_read) grant.can_write = false
 }
 
 function setMemberPermission(userId, field, value) {
   ensureMemberPerm(userId)
-  memberGrantMap.value[userId][field] = value
+  const grant = memberGrantMap.value[userId]
+  grant[field] = value
+  if (field === 'can_write' && value) grant.can_read = true
+  if (!grant.can_read) grant.can_write = false
 }
 
 function removeRoleGrant(roleId) {
@@ -141,7 +143,7 @@ watch(() => props.kb, (val) => {
   if (val) loadData()
 }, { immediate: true })
 
-onMounted(loadData)
+
 </script>
 
 <template>
@@ -164,9 +166,9 @@ onMounted(loadData)
         <p class="perm-hint">可见范围由所有者编辑（当前仅展示）</p>
       </section>
 
-      <section class="perm-section">
+      <section v-if="visibility === 'role'" class="perm-section">
         <h4 class="perm-section-title">角色授权</h4>
-        <p class="perm-hint">勾选后，该角色下全部用户可按对应权限访问本知识库</p>
+        <p class="perm-hint">角色授权仅在「角色共享」范围下生效。人员直授不受可见范围限制。</p>
 
         <el-table :data="roleGrantsPayload" size="small" border empty-text="暂未给任何角色授权">
           <el-table-column label="角色" min-width="160">
@@ -197,7 +199,7 @@ onMounted(loadData)
 
         <div class="perm-add-row">
           <el-select v-model="newRoleId" placeholder="选择要授权的角色" size="small" style="width: 280px" clearable @change="addRoleGrant">
-            <el-option v-for="r in roleList" :key="r.id" :value="r.id" :label="`${r.name}（${r.code}）`" />
+            <el-option v-for="r in roles" :key="r.id" :value="r.id" :label="`${r.name}（${r.code}）`" />
           </el-select>
           <span class="perm-add-hint">从下拉中选择角色，自动加入列表</span>
         </div>
@@ -247,7 +249,7 @@ onMounted(loadData)
 
     <template #footer>
       <el-button @click="emit('close')">取消</el-button>
-      <el-button type="primary" class="btn-gradient" :loading="saving" @click="handleSave">保存授权</el-button>
+      <el-button type="primary" class="btn-gradient" :disabled="loading" :loading="saving" @click="handleSave">保存授权</el-button>
     </template>
   </el-dialog>
 </template>

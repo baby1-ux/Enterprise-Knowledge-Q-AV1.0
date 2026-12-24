@@ -73,26 +73,23 @@ class AuthService:
         if self.get_user_by_username(username) is not None:
             raise ValidationError("该用户名已被注册，请更换后重试")
 
-        user = User(username=username, password_hash=hash_password(password))
+        status = "pending" if self.settings.app.require_approval else "active"
+        return self.create_account(username, password, status=status)
+
+    def create_account(self, username: str, password: str, *, status: str = "active", admin: bool = False) -> User:
+        """仅受信任的本地初始化脚本可指定管理员身份。"""
+        user = User(username=username, password_hash=hash_password(password), status=status)
         self.db.add(user)
-        self.db.flush()  # 拿到 user.id 以便绑定角色
-
-        # 默认授予 viewer 角色；若账号命中 admin_usernames 名单，同步授予 admin
-        self._assign_default_roles(user, is_admin=username in self.settings.app.admin_usernames)
-
+        self.db.flush()
+        self._assign_default_roles(user, is_admin=admin)
         self.db.commit()
         self.db.refresh(user)
-        logger.info(
-            "用户注册成功：id=%s username=%s is_admin=%s",
-            user.id,
-            user.username,
-            username in self.settings.app.admin_usernames,
-        )
+        logger.info("创建账号 id=%s status=%s admin=%s", user.id, status, admin)
         return user
 
     def _assign_default_roles(self, user: User, *, is_admin: bool) -> None:
-        """为新用户绑定默认角色：viewer 必有，admin 视配置。"""
-        code_list = ["admin", "viewer"] if is_admin else ["viewer"]
+        """为新用户绑定管理员或普通用户角色。"""
+        code_list = ["admin"] if is_admin else ["viewer"]
         roles = self.db.scalars(select(Role).where(Role.code.in_(code_list))).all()
         for role in roles:
             self.db.add(UserRole(user_id=user.id, role_id=role.id))
@@ -119,12 +116,16 @@ class AuthService:
             logger.info("登录失败（账号或密码错误）：username=%s", username)
             raise ValidationError("账号或密码错误，请重新输入")
 
+        if user.status == "pending":
+            raise ValidationError("申请已提交，请等待管理员审核")
+        if user.status != "active":
+            raise ValidationError("账号已停用，请联系管理员")
         login_throttle.record_success(username)
         token = create_access_token(
             subject=user.id,
             secret_key=self.settings.app.secret_key,
             expires_minutes=self.settings.app.access_token_expire_minutes,
-            extra_claims={"username": user.username},
+            extra_claims={"username": user.username, "ver": user.token_version},
         )
         logger.info("用户登录成功：id=%s username=%s", user.id, user.username)
         return user, token

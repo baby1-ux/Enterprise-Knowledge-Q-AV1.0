@@ -54,6 +54,8 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None:
         raise UnauthorizedError("账号不存在或已被删除，请重新登录")
+    if user.status != "active" or payload.get("ver", 0) != user.token_version:
+        raise UnauthorizedError("账号状态已变更，请重新登录")
     return user
 
 

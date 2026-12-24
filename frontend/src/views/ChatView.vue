@@ -1,4 +1,6 @@
 <script setup>
+import { useRoute } from 'vue-router'
+import { listKnowledgeBases } from '@/api/kb'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ChatBubble from '@/components/ChatBubble.vue'
@@ -20,8 +22,11 @@ const FALLBACK_PARAMS = {
   retrieval_mode: 'hybrid'
 }
 
+const route = useRoute()
+const offline = computed(() => defaults.model === 'extractive')
 const sessions = ref([])
 const sessionsLoading = ref(true)
+const sessionSearch = ref('')
 const models = ref([])
 const defaults = reactive({ ...FALLBACK_PARAMS })
 
@@ -44,14 +49,20 @@ let abortController = null
 
 // 空状态示例问题
 const sampleQuestions = [
-  '请概述知识库中的主要内容',
-  '文档里提到的保修政策是怎样的？',
-  '帮我总结一下产品的核心卖点'
+  '差旅报销需要哪些材料？',
+  '新员工入职要带什么？',
+  '如何申请 VPN 权限？'
 ]
 
 /* ------------------------------ 派生状态 ------------------------------ */
 
 const currentSession = computed(() => sessions.value.find((item) => item.id === currentSessionId.value) || null)
+
+const filteredSessions = computed(() => {
+  const keyword = sessionSearch.value.trim().toLowerCase()
+  if (!keyword) return sessions.value
+  return sessions.value.filter((item) => (item.name ?? '').toLowerCase().includes(keyword))
+})
 
 /** 当前会话的推理参数（未创建会话时用后端默认值） */
 const currentParams = computed(() => {
@@ -493,6 +504,17 @@ function formatShortTime(value) {
 onMounted(async () => {
   await loadModels()
   await loadSessions()
+  if (route.query.kb || route.query.ask !== undefined || !currentSessionId.value) {
+    currentSessionId.value = null
+    messages.value = []
+    try {
+      const kbs = await listKnowledgeBases()
+      kbIds.value = kbs.filter(k => route.query.kb ? k.id === Number(route.query.kb) : k.doc_count > 0).map(k => k.id)
+      question.value = String(route.query.ask || '').slice(0, 2000)
+    } catch (error) {
+      ElMessage.error(error.message)
+    }
+  }
 })
 
 onBeforeUnmount(() => {
@@ -509,6 +531,15 @@ onBeforeUnmount(() => {
         <button type="button" class="session-new" title="新建会话" @click="handleCreateSession">＋</button>
       </div>
 
+      <div class="session-search">
+        <el-input
+          v-model="sessionSearch"
+          placeholder="搜索会话名称"
+          aria-label="搜索会话名称"
+          clearable
+        />
+      </div>
+
       <div class="session-list">
         <template v-if="sessionsLoading">
           <div v-for="index in 4" :key="`sk-${index}`" class="session-skeleton skeleton-block"></div>
@@ -516,9 +547,13 @@ onBeforeUnmount(() => {
         <p v-else-if="!sessions.length" class="session-empty">
           还没有会话，<br />点击右上角「＋」新建一个吧
         </p>
+        <div v-else-if="!filteredSessions.length" class="session-empty">
+          <div role="status">没有匹配的会话</div>
+          <el-button link type="primary" @click="sessionSearch = ''">清空搜索</el-button>
+        </div>
         <template v-else>
           <div
-            v-for="item in sessions"
+            v-for="item in filteredSessions"
             :key="item.id"
             class="session-item"
             :class="{ 'is-active': item.id === currentSessionId }"
@@ -568,7 +603,8 @@ onBeforeUnmount(() => {
           <el-button class="param-btn" :disabled="!messages.length" title="导出当前对话为 Markdown 文件" @click="handleExport">
             导出对话
           </el-button>
-          <el-button class="param-btn" @click="drawerVisible = true">
+          <el-tag v-if="offline" type="success">本地原文摘录</el-tag>
+          <el-button v-else class="param-btn" @click="drawerVisible = true">
             <span class="param-icon">⚙</span> 参数设置
           </el-button>
         </div>
@@ -588,7 +624,7 @@ onBeforeUnmount(() => {
           <div class="welcome-icon">✦</div>
           <h2 class="welcome-title">今天想了解点什么？</h2>
           <p class="welcome-sub">
-            选择知识库后提问，回答会自动附带引用来源；未选择时仅依赖通用知识。
+            {{ offline ? '本地检索会摘录匹配的原句，点击引用可核对文档。' : '选择知识库后提问，点击回答下方的引用即可核对原文。' }}
           </p>
           <div class="welcome-samples">
             <button v-for="sample in sampleQuestions" :key="sample" type="button" class="sample-chip" @click="fillSample(sample)">
@@ -608,7 +644,7 @@ onBeforeUnmount(() => {
       <footer class="chat-composer">
         <div v-if="!kbIds.length" class="composer-hint">
           <span class="hint-dot"></span>
-          未选择知识库，将仅依赖通用知识回答
+          {{ offline ? '请先选择知识库' : '未选择知识库，将使用通用模型回答' }}
         </div>
 
         <div class="composer-box">
@@ -695,13 +731,18 @@ onBeforeUnmount(() => {
   background: var(--brand-gradient);
   border: 0;
   border-radius: 9px;
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.28);
+  box-shadow: 0 4px 12px rgba(8, 110, 98, 0.28);
   transition: all var(--transition-fast);
 }
 
 .session-new:hover {
   transform: translateY(-1px) scale(1.06);
-  box-shadow: 0 8px 18px rgba(99, 102, 241, 0.36);
+  box-shadow: 0 8px 18px rgba(8, 110, 98, 0.36);
+}
+
+.session-search {
+  flex-shrink: 0;
+  padding: 0 16px 8px;
 }
 
 .session-list {
@@ -746,7 +787,7 @@ onBeforeUnmount(() => {
 }
 
 .session-item.is-active {
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(139, 92, 246, 0.1) 100%);
+  background: linear-gradient(135deg, rgba(8, 110, 98, 0.12) 0%, rgba(14, 124, 111, 0.1) 100%);
   border-color: var(--el-color-primary-light-7);
 }
 
@@ -793,7 +834,7 @@ onBeforeUnmount(() => {
 
 .session-item-more:hover {
   color: var(--brand-1);
-  background: rgba(99, 102, 241, 0.1);
+  background: rgba(8, 110, 98, 0.1);
 }
 
 .session-foot {
@@ -1039,7 +1080,7 @@ onBeforeUnmount(() => {
 
 .composer-box:focus-within {
   border-color: var(--el-color-primary-light-5);
-  box-shadow: 0 14px 34px rgba(99, 102, 241, 0.18);
+  box-shadow: 0 14px 34px rgba(8, 110, 98, 0.18);
 }
 
 .composer-input :deep(.el-textarea__inner) {
@@ -1138,5 +1179,11 @@ onBeforeUnmount(() => {
   .chat-composer {
     padding: 8px 12px 12px;
   }
+}
+@media (max-width: 700px) {
+  .chat-toolbar { flex-wrap:wrap; gap:8px; }
+  .chat-toolbar .kb-selector { flex:1; }
+  .toolbar-right { width:100%; justify-content:flex-end; flex-wrap:wrap; }
+  .toolbar-warning { display:none; }
 }
 </style>

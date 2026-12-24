@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { deleteChunk, listChunks, setChunkEnabled, updateChunk } from '@/api/kb'
@@ -9,14 +9,17 @@ const route = useRoute()
 const router = useRouter()
 
 const docId = computed(() => route.params.docId)
-const kbId = computed(() => (typeof route.query.kbId === 'string' ? route.query.kbId : ''))
+const kbId = ref(route.query.kbId)
+const kbName = ref('')
+const canWrite = ref(false)
 const docName = computed(() =>
   typeof route.query.name === 'string' && route.query.name ? route.query.name : `文档 #${docId.value}`
 )
 
 const chunks = ref([])
 const total = ref(0)
-const page = ref(1)
+const page = ref(Math.max(1, Number(route.query.page) || 1))
+const focus = ref(Number(route.query.chunk) || undefined)
 const pageSize = ref(10)
 const keyword = ref('')
 const loading = ref(false)
@@ -33,10 +36,15 @@ async function loadChunks() {
   loading.value = true
   try {
     const data = await listChunks(docId.value, {
+      focus: focus.value,
       page: page.value,
       page_size: pageSize.value,
       keyword: keyword.value.trim()
     })
+    page.value = data.page
+    canWrite.value = data.can_write
+    kbName.value = data.kb_name
+    kbId.value = data.kb_id
     chunks.value = Array.isArray(data?.items) ? data.items : []
     total.value = Number(data?.total || 0)
 
@@ -51,6 +59,11 @@ async function loadChunks() {
     ElMessage.error(error?.message || '分块列表加载失败')
   } finally {
     loading.value = false
+    if (focus.value) {
+      focus.value = undefined
+      await nextTick()
+      document.querySelector('.chunk-card.is-match')?.scrollIntoView({ block: 'center' })
+    }
   }
 }
 
@@ -141,7 +154,7 @@ async function handleToggle(chunk, nextEnabled) {
 /** 返回文档列表 */
 function goBack() {
   if (kbId.value) {
-    router.push({ name: 'kb-documents', params: { kbId: kbId.value }, query: { name: docName.value } })
+    router.push({ name: 'kb-documents', params: { kbId: kbId.value }, query: { name: kbName.value } })
   } else {
     router.push({ name: 'kb' })
   }
@@ -194,7 +207,7 @@ watch(docId, () => {
         v-for="chunk in chunks"
         :key="chunk.id"
         class="chunk-card surface-card"
-        :class="{ 'is-disabled': chunk.enabled === false }"
+        :class="{ 'is-disabled': chunk.enabled === false, 'is-match': chunk.id === Number(route.query.chunk) }"
       >
         <div class="chunk-head">
           <div class="chunk-badges">
@@ -206,7 +219,7 @@ watch(docId, () => {
             <span v-if="chunk.enabled === false" class="chunk-off">已停用</span>
           </div>
 
-          <div class="chunk-tools">
+          <div v-if="canWrite" class="chunk-tools">
             <el-switch
               :model-value="chunk.enabled !== false"
               :loading="togglingId === chunk.id"
@@ -260,6 +273,7 @@ watch(docId, () => {
 </template>
 
 <style scoped>
+.chunk-card.is-match { border-color:var(--brand-1); box-shadow:0 0 0 3px var(--bg-hover) }
 .back-link {
   padding: 0;
   margin-bottom: 8px;
@@ -335,7 +349,7 @@ watch(docId, () => {
   font-size: 11.5px;
   font-weight: 700;
   color: var(--brand-1);
-  background: rgba(99, 102, 241, 0.1);
+  background: rgba(8, 110, 98, 0.1);
   border-radius: 999px;
 }
 

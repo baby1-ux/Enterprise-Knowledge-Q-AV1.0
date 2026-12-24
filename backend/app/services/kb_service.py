@@ -11,7 +11,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.config import Settings, settings as current_settings
-from ..core.errors import AppError, NotFoundError, ValidationError
+from ..core.errors import AppError, ForbiddenError, NotFoundError, ValidationError
 from ..core.logging import get_logger
 from ..db.models import ChatSession, Chunk, Document, KnowledgeBase, User
 from ..db.session import session_scope
@@ -45,8 +45,7 @@ def _access_type(kb: KnowledgeBase, perm: PermissionService) -> str:
         return "owner"
     if kb.visibility == "all":
         return "all"
-    if kb.visibility == "role" and perm._role_ids():
-        # 简单判断：只要有角色授权（非具体 can_read 判断）即视为 role
+    if kb.visibility == "role" and not perm._member_can(kb, "can_read"):
         return "role"
     return "member"
 
@@ -205,6 +204,8 @@ class KnowledgeBaseService:
     def delete_knowledge_base(self, kb_id: int) -> None:
         """删除知识库（同时清理文档、分块与向量；清理引用该 KB 的所有会话配置）。"""
         kb = self.get_knowledge_base_for_write(kb_id)
+        if kb.user_id != self.current_user.id and not self.perm.is_admin():
+            raise ForbiddenError("仅所有者或管理员可以删除整个知识库")
         try:
             get_vector_store(self.settings).delete_by_kb(kb.id)
         except VectorStoreError as exc:  # 向量清理失败不阻塞业务删除
@@ -216,8 +217,16 @@ class KnowledgeBaseService:
             if kb.id in session.kb_ids_list:
                 session.kb_ids = [item for item in session.kb_ids_list if item != kb.id]
 
+        paths = self.db.scalars(select(Document.stored_path).where(Document.kb_id == kb.id)).all()
         self.db.delete(kb)
         self.db.commit()
+        for stored in paths:
+            path = Path(stored)
+            if path.resolve().is_relative_to(self.settings.upload_path.resolve()) and path.is_file():
+                try:
+                    path.unlink()
+                except OSError:
+                    logger.warning("知识库已删除，原文件清理失败", exc_info=True)
         logger.info("删除知识库成功：id=%s", kb_id)
 
     # ============================================================ 文档
@@ -500,7 +509,7 @@ class KnowledgeBaseService:
             self._sync_chunk_vector(chunk)
         except (EmbeddingError, VectorStoreError) as exc:
             self.db.rollback()
-            raise AppError(f"分块已保存但向量更新失败：{exc}", code=500) from exc
+            raise AppError(f"向量更新失败，未保存分块：{exc}", code=500) from exc
         self.db.commit()
         self.db.refresh(chunk)
         logger.info("更新分块成功：id=%s", chunk_id)

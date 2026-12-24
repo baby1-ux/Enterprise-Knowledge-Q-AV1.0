@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import UploadDialog from '@/components/UploadDialog.vue'
-import { deleteDocument, getDocumentStatus, listDocuments, reparseDocument } from '@/api/kb'
+import { deleteDocument, getDocumentStatus, listDocuments, listKnowledgeBases, reparseDocument } from '@/api/kb'
 
 // 某知识库下的文档列表：上传解析 + 解析进度轮询
 const route = useRoute()
@@ -12,6 +12,7 @@ const router = useRouter()
 const kbId = computed(() => route.params.kbId)
 const kbName = computed(() => (typeof route.query.name === 'string' && route.query.name ? route.query.name : '知识库'))
 
+const canWrite = ref(false)
 const docs = ref([])
 const loading = ref(false)
 const uploadVisible = ref(false)
@@ -41,6 +42,10 @@ function statusMeta(status) {
 async function loadDocuments(silent = false) {
   if (!silent) loading.value = true
   try {
+    if (!silent) {
+      canWrite.value = false
+      canWrite.value = !!(await listKnowledgeBases()).find(k => k.id === Number(kbId.value))?.can_write
+    }
     const data = await listDocuments(kbId.value)
     docs.value = Array.isArray(data) ? data : []
   } catch (error) {
@@ -208,12 +213,12 @@ onBeforeUnmount(() => {
       </div>
       <div class="head-actions">
         <el-button :loading="loading" @click="loadDocuments()">刷新</el-button>
-        <el-button type="primary" class="btn-gradient" @click="uploadVisible = true">↑ 上传文档</el-button>
+        <el-button type="primary" v-if="canWrite" class="btn-gradient" @click="uploadVisible = true">↑ 上传文档</el-button>
       </div>
     </div>
 
     <div class="table-card surface-card">
-      <el-table v-loading="loading" :data="docs" style="width: 100%" empty-text="还没有文档，点击右上角「上传文档」开始">
+      <el-table v-loading="loading" :data="docs" style="width: 100%" empty-text="此知识库还没有文档">
         <el-table-column prop="filename" label="文档名称" min-width="220">
           <template #default="{ row }">
             <div class="doc-name">
@@ -270,12 +275,12 @@ onBeforeUnmount(() => {
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" :width="canWrite ? 220 : 110" fixed="right">
           <template #default="{ row }">
             <div class="row-actions">
               <el-button link type="primary" @click="goChunks(row)">预览分块</el-button>
-              <el-button link type="warning" @click="handleReparse(row)">重新解析</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              <el-button v-if="canWrite" link type="warning" @click="handleReparse(row)">重新解析</el-button>
+              <el-button v-if="canWrite" link type="danger" @click="handleDelete(row)">删除</el-button>
             </div>
           </template>
         </el-table-column>
@@ -331,7 +336,7 @@ onBeforeUnmount(() => {
   font-weight: 700;
   letter-spacing: 0.5px;
   color: var(--brand-2);
-  background: rgba(99, 102, 241, 0.1);
+  background: rgba(8, 110, 98, 0.1);
   border-radius: 6px;
 }
 

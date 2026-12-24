@@ -36,6 +36,7 @@ def real_client():
     from app.main import create_app
 
     cfg = load_settings()
+    cfg.app.require_approval = False  # 仅进程内测试客户端，审批另有专项测试
     override_settings(cfg)
     init_engine(cfg, force=True)
     init_db(cfg)

@@ -24,8 +24,14 @@ const routes = [
   {
     path: '/',
     component: MainLayout,
-    redirect: '/chat',
+    redirect: '/home',
     children: [
+      {
+        path: 'home',
+        name: 'home',
+        component: () => import('@/views/HomeView.vue'),
+        meta: { requiresAuth: true, title: '工作台' }
+      },
       {
         path: 'chat',
         name: 'chat',
@@ -61,7 +67,7 @@ const routes = [
   {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
-    redirect: '/chat'
+    redirect: '/home'
   }
 ]
 
@@ -80,14 +86,14 @@ router.beforeEach((to) => {
   }
 
   if (to.meta?.guestOnly && hasToken) {
-    return { path: '/chat' }
+    return { path: '/home' }
   }
 
   if (to.meta?.requiresAdmin) {
     // 异步守卫：拉取一次当前用户角色（pinia 已在登录时缓存）
     const auth = useAuthStore()
     if (!auth.isAdmin) {
-      return { path: '/chat' }
+      return { path: '/home' }
     }
   }
 
@@ -96,7 +102,7 @@ router.beforeEach((to) => {
 
 router.afterEach((to) => {
   const title = to.meta?.title
-  document.title = title ? `${title} · 企业知识问答系统` : '企业知识问答系统'
+  document.title = title ? `${title} · 知屿 · 内部知识库` : '知屿 · 内部知识库'
 })
 
 export default router

@@ -6,11 +6,12 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from ...schemas.common import format_datetime
 from ...core.config import Settings, is_placeholder_api_key
 from ...core.logging import get_logger
-from ...db.models import ChatMessage, ChatSession, Chunk, Document, KnowledgeBase, User
+from ...db.models import ChatMessage, ChatSession, Chunk, Document, Favorite, KnowledgeBase, User
 from ...db.session import get_db, healthcheck as db_healthcheck
-from ...services.kb_service import KnowledgeBaseService
+from ...services.kb_service import KnowledgeBaseService, document_to_dict
 from ...services.vector_store import VectorStoreError, get_vector_store
 from ..deps import get_current_user, get_kb_service, get_settings_dep
 from ..helpers import ok
@@ -49,6 +50,8 @@ def health(cfg: Settings = Depends(get_settings_dep)) -> dict:
             "version": cfg.app.version,
             "mysql": db_status,
             "milvus": milvus_status,
+            "allowed_extensions": cfg.app.allowed_extensions,
+            "max_upload_size_mb": cfg.app.max_upload_size_mb,
             "llm_provider": cfg.llm.provider,
             "llm_model": cfg.llm.default_model,
             "llm_configured": not is_placeholder_api_key(cfg.llm.api_key),
@@ -123,3 +126,48 @@ def stats(
             "today_answer_count": int(today_answer_count),
         }
     )
+
+
+@system_router.get("/documents", summary="工作台文档和个人收藏")
+def workspace_documents(
+    favorites: bool = False,
+    keyword: str = "",
+    service: KnowledgeBaseService = Depends(get_kb_service),
+):
+    stmt = (
+        select(Document, KnowledgeBase.name, Favorite.document_id)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .outerjoin(Favorite, (Favorite.document_id == Document.id) & (Favorite.user_id == service.current_user.id))
+        .where(service.perm.accessible_kb_query())
+    )
+    if favorites:
+        stmt = stmt.where(Favorite.document_id.is_not(None))
+    if keyword.strip():
+        stmt = stmt.where(Document.filename.contains(keyword.strip(), autoescape=True))
+    stmt = stmt.order_by(Document.updated_at.desc(), Document.id.desc())
+    if not favorites and not keyword.strip():
+        stmt = stmt.limit(12)
+    return ok([
+        {**document_to_dict(doc), "kb_name": name, "favorite": favorite_id is not None,
+         "updated_at": format_datetime(doc.updated_at)}
+        for doc, name, favorite_id in service.db.execute(stmt)
+    ])
+
+
+@system_router.put("/favorites/{doc_id}", summary="收藏文档")
+def add_favorite(doc_id: int, service: KnowledgeBaseService = Depends(get_kb_service)):
+    service.get_document(doc_id)
+    uid = service.current_user.id
+    if not service.db.get(Favorite, (uid, doc_id)):
+        service.db.add(Favorite(user_id=uid, document_id=doc_id))
+        service.db.commit()
+    return ok({"favorite": True})
+
+
+@system_router.delete("/favorites/{doc_id}", summary="取消收藏")
+def remove_favorite(doc_id: int, service: KnowledgeBaseService = Depends(get_kb_service)):
+    favorite = service.db.get(Favorite, (service.current_user.id, doc_id))
+    if favorite:
+        service.db.delete(favorite)
+        service.db.commit()
+    return ok({"favorite": False})

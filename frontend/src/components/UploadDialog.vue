@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { http } from '@/api/request'
 import { ElMessage } from 'element-plus'
 import { uploadDocument, uploadDocumentsBatch } from '@/api/kb'
 
@@ -18,9 +19,17 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'success'])
 
 // 允许上传的扩展名
-const ALLOWED_EXTENSIONS = ['pdf', 'ppt', 'pptx', 'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg', 'bmp', 'webp', 'docx']
-const ACCEPT_ATTR = ALLOWED_EXTENSIONS.map((ext) => `.${ext}`).join(',')
-const MAX_SIZE = 100 * 1024 * 1024 // 100MB
+const extensions = ref([])
+const maxSize = ref(0)
+onMounted(async () => {
+  try {
+    const config = await http.get('/health')
+    extensions.value = config.allowed_extensions.map(ext => ext.slice(1))
+    maxSize.value = config.max_upload_size_mb * 1024 * 1024
+  } catch {
+    ElMessage.error('未能获取上传格式，请刷新重试')
+  }
+})
 const MAX_BATCH = 20 // 单次批量上传上限
 
 const visible = computed({
@@ -58,13 +67,13 @@ function handleFileChange(uploadFile, uploadFiles) {
   const raw = uploadFile?.raw
   if (!raw) return
   const ext = getExtension(raw.name)
-  if (!ALLOWED_EXTENSIONS.includes(ext)) {
-    ElMessage.error(`不支持的文件类型：.${ext || '未知'}，仅支持 ${ALLOWED_EXTENSIONS.join(' / ')}`)
+  if (!extensions.value.includes(ext)) {
+    ElMessage.error(`不支持的文件类型：.${ext || '未知'}，仅支持 ${extensions.value.join(' / ')}`)
     fileList.value = fileList.value.filter((item) => item.uid !== uploadFile.uid)
     return
   }
-  if (raw.size > MAX_SIZE) {
-    ElMessage.error(`「${raw.name}」超过 ${formatSize(MAX_SIZE)}，已跳过`)
+  if (raw.size > maxSize.value) {
+    ElMessage.error(`「${raw.name}」超过 ${formatSize(maxSize.value)}，已跳过`)
     fileList.value = fileList.value.filter((item) => item.uid !== uploadFile.uid)
     return
   }
@@ -161,7 +170,7 @@ function formatSize(size) {
   >
     <div class="upload-head">
       <span class="upload-kb">目标知识库：{{ kbName || '当前知识库' }}</span>
-      <span class="upload-tip">支持 PDF / PPT / Markdown / TXT / 图片 / DOCX</span>
+      <span class="upload-tip">支持 {{ extensions.join(" / ").toUpperCase() }}</span>
     </div>
 
     <el-upload
@@ -169,7 +178,7 @@ function formatSize(size) {
       drag
       multiple
       :auto-upload="false"
-      :accept="ACCEPT_ATTR"
+      :accept="extensions.map(ext => '.' + ext).join(',')"
       :on-change="handleFileChange"
       :on-remove="handleFileRemove"
       class="upload-area"
@@ -177,7 +186,7 @@ function formatSize(size) {
       <div class="upload-inner">
         <div class="upload-icon">↑</div>
         <p class="upload-main">将文件拖到此处，或<em>点击选择文件</em></p>
-        <p class="upload-sub">支持多选，单次最多 {{ MAX_BATCH }} 个，单个文件不超过 {{ formatSize(MAX_SIZE) }}</p>
+        <p class="upload-sub">支持多选，单次最多 {{ MAX_BATCH }} 个，单个文件不超过 {{ formatSize(maxSize) }}</p>
       </div>
     </el-upload>
 
@@ -246,7 +255,7 @@ function formatSize(size) {
   padding: 26px 16px;
   border: 1.5px dashed var(--el-color-primary-light-5);
   border-radius: var(--radius-md);
-  background: linear-gradient(180deg, #fbfaff 0%, #f7f6ff 100%);
+  background: linear-gradient(180deg, #fbfaff 0%, #f4faf8 100%);
   transition: all var(--transition-base);
 }
 

@@ -16,6 +16,8 @@ const loading = ref(false)
 const dialogVisible = ref(false)
 const submitting = ref(false)
 const editingId = ref(null)
+const canShare = computed(() => !editingId.value || auth.isAdmin ||
+  kbs.value.some(kb => kb.id === editingId.value && kb.access_type === 'owner'))
 const formRef = ref(null)
 const form = reactive({ name: '', description: '', visibility: 'private' })
 
@@ -28,7 +30,7 @@ const rules = {
 }
 
 const visibilityOptions = [
-  { value: 'private', label: '私有：仅所有者可访问' },
+  { value: 'private', label: '私有或指定人员（管理员可见）' },
   { value: 'role', label: '角色共享：被授权角色可读' },
   { value: 'all', label: '全员只读：登录即可检索' }
 ]
@@ -93,7 +95,7 @@ function goChunkDocument(item) {
   router.push({
     name: 'kb-chunks',
     params: { docId: item.document_id },
-    query: { name: item.doc_name || '文档分块', page }
+    query: { name: item.doc_name, kbId: item.kb_id, page, chunk: item.id }
   })
 }
 
@@ -147,7 +149,7 @@ async function handleSubmit() {
   const payload = {
     name: form.name.trim(),
     description: form.description.trim(),
-    visibility: form.visibility || 'private'
+    visibility: canShare.value ? form.visibility : undefined
   }
   try {
     if (editingId.value) {
@@ -256,10 +258,10 @@ onBeforeUnmount(() => {
           @input="handleSearchInput"
           @clear="handleSearchClear"
         >
-          <template #prefix><span class="search-prefix">🔍</span></template>
+
         </el-input>
-        <el-button @click="openChunkSearch">🔍 搜索分块</el-button>
-        <el-button v-if="auth.isAdmin" @click="router.push('/admin')">⚙ 角色与权限</el-button>
+        <el-button @click="openChunkSearch">搜索正文</el-button>
+        <el-button v-if="auth.isAdmin" @click="router.push('/admin')">角色与权限</el-button>
         <el-button type="primary" class="btn-gradient" @click="openCreate">＋ 新建知识库</el-button>
       </div>
     </div>
@@ -294,7 +296,7 @@ onBeforeUnmount(() => {
               <el-tag size="small" :type="kb.visibility === 'all' ? 'success' : kb.visibility === 'role' ? 'warning' : 'info'" effect="light" round>
                 {{ visibilityShort(kb.visibility) }}
               </el-tag>
-              <el-tag v-if="kb.access_type && kb.access_type !== 'owner'" size="small" effect="plain" round>
+              <el-tag v-if="kb.access_type && !['owner','all'].includes(kb.access_type)" size="small" effect="plain" round>
                 {{ accessTypeLabel(kb.access_type) }}
               </el-tag>
             </div>
@@ -311,7 +313,7 @@ onBeforeUnmount(() => {
             <b>{{ kb.chunk_count ?? 0 }}</b>
             <span>分块</span>
           </div>
-          <div class="kb-enter">进入 →</div>
+          <button type="button" class="ghost-btn" @click.stop="router.push({ path: '/chat', query: { kb: kb.id } })">向此库提问 →</button>
         </div>
 
         <div class="kb-card-foot">
@@ -323,7 +325,7 @@ onBeforeUnmount(() => {
             <template v-else>
               <button v-if="kb.access_type === 'owner' || auth.isAdmin" type="button" class="ghost-btn" @click="openPermission(kb)">权限</button>
               <button type="button" class="ghost-btn" @click="openEdit(kb)">编辑</button>
-              <button type="button" class="ghost-btn is-danger" @click="handleDelete(kb)">删除</button>
+              <button type="button" v-if="kb.access_type === 'owner' || auth.isAdmin" class="ghost-btn is-danger" @click="handleDelete(kb)">删除</button>
             </template>
           </div>
         </div>
@@ -352,7 +354,7 @@ onBeforeUnmount(() => {
             show-word-limit
           />
         </el-form-item>
-        <el-form-item label="可见范围">
+        <el-form-item v-if="canShare" label="可见范围">
           <el-select v-model="form.visibility" style="width: 100%">
             <el-option v-for="item in visibilityOptions" :key="item.value" :value="item.value" :label="item.label" />
           </el-select>
@@ -446,6 +448,7 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex-wrap: wrap;
 }
+.page-head-actions .el-button { margin-left:0; }
 
 .kb-search-input {
   width: 220px;
@@ -579,7 +582,7 @@ onBeforeUnmount(() => {
 
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 18px;
 }
 

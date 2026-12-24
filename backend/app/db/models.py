@@ -29,6 +29,8 @@ class User(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="登录账号")
+    status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False, comment="密码哈希")
 
     knowledge_bases: Mapped[list["KnowledgeBase"]] = relationship(
@@ -46,6 +48,7 @@ class KnowledgeBase(Base, TimestampMixin):
     """知识库表：一个知识库可包含多个文档。"""
 
     __tablename__ = "knowledge_bases"
+    __table_args__ = {"sqlite_autoincrement": True}  # 历史引用中的库 ID 不可复用
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -74,6 +77,7 @@ class Document(Base, TimestampMixin):
     """文档表：记录上传文件与解析状态。"""
 
     __tablename__ = "documents"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     kb_id: Mapped[int] = mapped_column(
@@ -108,7 +112,8 @@ class Chunk(Base, TimestampMixin):
     """分块表：文档解析后的文本块，与 Milvus 中的向量一一对应。"""
 
     __tablename__ = "chunks"
-    __table_args__ = (Index("ix_chunks_document_chunk_index", "document_id", "chunk_index"),)
+    __table_args__ = (Index("ix_chunks_document_chunk_index", "document_id", "chunk_index"),
+                      {"sqlite_autoincrement": True})
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     document_id: Mapped[int] = mapped_column(
@@ -126,6 +131,14 @@ class Chunk(Base, TimestampMixin):
 
     def __repr__(self) -> str:  # pragma: no cover - 调试用
         return f"<Chunk id={self.id} index={self.chunk_index} doc={self.document_id}>"
+
+
+class Favorite(Base, TimestampMixin):
+    """个人文档收藏，读取时仍须校验知识库权限。"""
+
+    __tablename__ = "favorites"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
 
 
 class ChatSession(Base, TimestampMixin):

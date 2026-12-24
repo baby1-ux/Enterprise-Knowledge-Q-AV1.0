@@ -44,6 +44,7 @@ def test_settings(tmp_path: Path) -> Settings:
     cfg.app.upload_dir = str(tmp_path / "uploads")
     cfg.app.log_dir = str(tmp_path / "logs")
     cfg.app.debug = False
+    cfg.app.require_approval = False  # 默认夹具模拟已审核成员，审批流程单独测
 
     cfg.mysql.url_override = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
     cfg.mysql.echo = False

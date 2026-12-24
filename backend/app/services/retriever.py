@@ -95,8 +95,7 @@ class Retriever:
         # 稠密检索的分数是余弦相似度，可直接按阈值过滤；混合检索分数为归一化融合分，不做阈值过滤
         if mode == "dense":
             filtered = [hit for hit in hits if hit.score >= threshold]
-            if filtered:
-                hits = filtered
+            hits = filtered
 
         if not hits:
             logger.info("检索未命中：query=%s, kb_ids=%s", query[:50], kb_list)

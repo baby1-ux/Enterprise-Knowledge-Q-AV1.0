@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from sqlalchemy import func, select
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
 
 from ...core.config import Settings
 from ...core.errors import ValidationError
 from ...core.logging import get_logger
-from ...db.models import User
+from ...db.models import Chunk, User
 from ...schemas.kb import (
     BatchUploadOut,
     ChunkEnabledUpdate,
@@ -134,7 +135,8 @@ async def upload_document(
     if retrieval_mode not in ("dense", "hybrid"):
         raise ValidationError("检索方式仅支持 dense 或 hybrid")
 
-    content = await file.read()
+    service.get_knowledge_base_for_write(kb_id)
+    content = await file.read(cfg.app.max_upload_size_mb * 1024 * 1024 + 1)
     document = service.create_document(
         kb_id=kb_id,
         filename=file.filename or "未命名文件",
@@ -172,9 +174,10 @@ async def upload_documents_batch(
     if len(files) > 20:
         raise ValidationError("单次最多上传 20 个文件，请分批上传")
 
+    service.get_knowledge_base_for_write(kb_id)
     file_payloads: list[tuple[str, bytes]] = []
     for upload in files:
-        content = await upload.read()
+        content = await upload.read(cfg.app.max_upload_size_mb * 1024 * 1024 + 1)
         file_payloads.append((upload.filename or "未命名文件", content))
 
     created, failures = service.create_documents_batch(
@@ -248,10 +251,21 @@ def list_chunks(
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(10, ge=1, le=100, description="每页数量"),
     keyword: str = Query("", description="内容关键字"),
+    focus: int | None = Query(None, ge=1),
     current_user: User = Depends(get_current_user),  # noqa: ARG001
     service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> dict:
     """分页查看文档分块，支持关键字检索。"""
+    doc = service.get_document(doc_id)
+    kb = service.get_knowledge_base(doc.kb_id)
+    if focus and not keyword:
+        target = service.get_chunk(focus)
+        if target.document_id != doc.id:
+            raise ValidationError("该引用已失效")
+        before = service.db.scalar(select(func.count(Chunk.id)).where(
+            Chunk.document_id == doc.id, Chunk.chunk_index < target.chunk_index
+        ))
+        page = before // page_size + 1
     total, chunks = service.list_chunks(doc_id, page=page, page_size=page_size, keyword=keyword)
     data = ChunkPageOut(
         total=total,
@@ -259,7 +273,7 @@ def list_chunks(
         page_size=page_size,
         items=[ChunkOut(**chunk_to_dict(chunk)) for chunk in chunks],
     )
-    return ok(dump(data))
+    return ok({**dump(data), "kb_id": kb.id, "kb_name": kb.name, "can_write": service.perm.can_write(kb)})
 
 
 @router.get("/chunks/search", summary="跨库搜索分块")

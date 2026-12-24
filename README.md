@@ -65,6 +65,7 @@ rag实战/
 ├── docker-compose.yml          # MySQL 8 + Milvus 2.5（含 etcd / MinIO）
 ├── pyproject.toml              # 依赖与 pytest 配置
 ├── run.py                      # 后端启动脚本
+├── package.json                # 根目录 npm 命令（dev/test/build，转发到前后端）
 ├── docs/API.md                 # 前后端接口契约（唯一约定）
 ├── data/                       # 离线文档目录 + samples 样例文档
 ├── backend/app/
@@ -78,6 +79,7 @@ rag实战/
 │   └── src/                    # Vue3：views(6) + components(5) + api + stores + styles
 ├── scripts/
 │   ├── check_keys.py           # 两个 API Key 连通性自检（向量化 + 对话 + 推理模型）
+│   ├── dev.js / py.js          # 跨平台一键启动 / Python 解析（供根目录 npm 命令使用）
 │   ├── smoke_e2e.py            # 端到端冒烟：建库→上传→解析入库→检索→流式问答→引用
 │   ├── smoke_new_features.py   # 新功能冒烟：统计/批量上传/跨库搜索/反馈/导出（真实服务）
 │   ├── dev_local.py            # 本地演示模式启动（SQLite + 内存向量库，无需 Docker）
@@ -146,6 +148,18 @@ cd frontend
 npm install
 npm run dev                   # http://127.0.0.1:5173（/api 代理到 8000）
 ```
+
+> 也可以**不切目录**，在项目根目录用 npm 统一操作（根目录 `package.json` 已内置转发脚本）：
+>
+> ```bash
+> npm run dev            # 后端(8000) + 前端(5173) 同时启动，Ctrl+C 一起关闭
+> npm run dev:backend    # 仅后端；npm run dev:frontend 仅前端；npm run dev:demo 演示模式
+> npm test               # 跑单元测试（自动调用 .venv 里的 Python）
+> npm run build          # 前端打包（等价于 cd frontend && npm run build）
+> npm run smoke          # 真实环境端到端冒烟（需先启动服务）
+> ```
+>
+> 根目录命令会自动定位 `.venv` 内的 Python，无需手动激活虚拟环境。
 
 ### 6. 体验
 

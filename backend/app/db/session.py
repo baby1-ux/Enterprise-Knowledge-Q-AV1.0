@@ -6,7 +6,7 @@ import logging
 from contextlib import contextmanager
 from typing import Iterator
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -66,7 +66,12 @@ def build_engine(cfg: Settings) -> Engine:
         )
         logger.info("使用 MySQL 数据库：%s:%s/%s", cfg.mysql.host, cfg.mysql.port, cfg.mysql.database)
 
-    return create_engine(url, **kwargs)
+    engine = create_engine(url, **kwargs)
+    if url.startswith("sqlite"):
+        @event.listens_for(engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            connection.execute("PRAGMA foreign_keys=ON")
+    return engine
 
 
 def init_engine(cfg: Settings | None = None, force: bool = False) -> Engine:
@@ -150,7 +155,7 @@ def _backfill_kb_visibility(engine) -> None:
 _DEFAULT_ROLES: tuple[tuple[str, str, str, bool], ...] = (
     ("admin", "管理员", "可访问与管理系统全部资源，包含角色与知识库授权管理", True),
     ("staff", "业务人员", "可访问被授权的知识库，进行检索与日常问答", True),
-    ("viewer", "访客", "默认角色：仅可访问公开（visibility=all）知识库与被授权的私有库", True),
+    ("viewer", "普通用户", "可创建个人知识库，查阅全员共享及获授权的资料", True),
 )
 
 
@@ -191,12 +196,9 @@ def ensure_all_users_have_default_role(engine) -> None:
         if viewer is None:
             return  # 上面 ensure_default_roles 已保证，但为兼容 race 兜底
 
-        existing_pairs = {
-            (row.user_id, row.role_id)
-            for row in session.execute(select(UserRole.user_id, UserRole.role_id)).all()
-        }
-        all_users = session.scalars(select(User.id)).all()
-        missing = [uid for uid in all_users if (uid, viewer.id) not in existing_pairs]
+        missing = session.scalars(
+            select(User.id).where(User.id.not_in(select(UserRole.user_id)))
+        ).all()
         if not missing:
             return
 
@@ -255,7 +257,7 @@ def _column_ddl(column, is_sqlite: bool) -> str:
     server_default = getattr(column, "server_default", None)
     default_arg = getattr(server_default, "arg", None)
     if default_arg:
-        default_clause = f" DEFAULT {default_arg}"
+        default_clause = f" DEFAULT '{default_arg}'"
     return f"ADD COLUMN `{column.name}` {ddl_type} {nullable}{default_clause}"
 
 

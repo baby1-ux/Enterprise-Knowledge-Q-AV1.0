@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from .api.routes import admin, auth, chat, kb, system
 from .core.captcha import captcha_store
-from .core.config import Settings, get_settings
+from .core.config import Settings, settings
 from .core.errors import AppError, failure
 from .core.logging import get_logger, setup_logging
 from .core.rate_limit import login_throttle
@@ -68,7 +68,7 @@ def _friendly_validation_message(exc: RequestValidationError) -> str:
 
 def create_app(cfg: Settings | None = None) -> FastAPI:
     """创建 FastAPI 应用实例。"""
-    cfg = cfg or get_settings()
+    cfg = cfg or settings()
     setup_logging(cfg.log_path, cfg.app.log_level, app_name="rag_qa")
     logger = get_logger("main")
 
@@ -138,7 +138,7 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
         return JSONResponse(
             status_code=422,
             content=jsonable_encoder(
-                failure(message, 422, {"detail": exc.errors()})
+                failure(message, 422)
             ),
         )
 
@@ -147,7 +147,7 @@ def create_app(cfg: Settings | None = None) -> FastAPI:
         logger.exception("未处理异常：%s %s", request.method, request.url.path)
         return JSONResponse(
             status_code=500,
-            content=jsonable_encoder(failure(f"服务器内部错误：{exc}", 500)),
+            content=jsonable_encoder(failure("服务器内部错误，请联系管理员", 500)),
         )
 
     # ------------------------------------------------------------ 路由

@@ -93,7 +93,8 @@ export function listChunks(docId, query = {}) {
   return http.get(`/kb/documents/${docId}/chunks`, {
     page: query.page ?? 1,
     page_size: query.page_size ?? 10,
-    keyword: query.keyword ?? ''
+    keyword: query.keyword ?? '',
+    focus: query.focus
   })
 }
 

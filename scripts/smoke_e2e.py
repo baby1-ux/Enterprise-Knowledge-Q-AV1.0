@@ -64,6 +64,7 @@ def parse_sse(raw: str) -> list[tuple[str, dict]]:
 
 def main() -> int:
     cfg = build_settings()
+    cfg.app.require_approval = False  # 仅进程内测试客户端，审批另有专项测试
     override_settings(cfg)
     reset_embedder()
     reset_vector_store()

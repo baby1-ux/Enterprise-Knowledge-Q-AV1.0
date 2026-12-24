@@ -81,7 +81,7 @@ onMounted(async () => {
   font-size: 13px;
   font-weight: 700;
   color: var(--brand-1);
-  background: rgba(99, 102, 241, 0.08);
+  background: rgba(8, 110, 98, 0.08);
   border-radius: 10px;
 }
 

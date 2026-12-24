@@ -41,8 +41,7 @@ async function handleSubmit() {
       captcha_id: form.captcha_id,
       captcha_code: form.captcha_code.trim()
     })
-    ElMessage.success('登录成功，欢迎回来')
-    const redirect = typeof route.query.redirect === 'string' && route.query.redirect ? route.query.redirect : '/chat'
+    const redirect = typeof route.query.redirect === 'string' && route.query.redirect ? route.query.redirect : '/home'
     await router.replace(redirect)
   } catch (error) {
     ElMessage.error(error?.message || '登录失败，请稍后重试')
@@ -57,35 +56,18 @@ async function handleSubmit() {
 
 <template>
   <div class="auth-page">
-    <!-- 左侧品牌介绍区 -->
     <section class="auth-brand">
-      <div class="brand-orb orb-1"></div>
-      <div class="brand-orb orb-2"></div>
-      <div class="brand-orb orb-3"></div>
-
       <div class="brand-content">
-        <div class="brand-badge">RAG · 企业内容知识问答</div>
-        <h1 class="brand-title">
-          让知识开口说话
-          <span>KNOWLEDGE THAT ANSWERS</span>
-        </h1>
-        <p class="brand-slogan">
-          上传企业文档，系统自动解析、切块并向量化；提问时先从知识库检索依据，再由大模型生成有出处、可追溯的答案。
-        </p>
-        <ul class="brand-points">
-          <li>多知识库联合检索，回答附带引用来源</li>
-          <li>流式生成逐字返回，过程实时可见</li>
-          <li>文档分块可预览、可编辑、可启停</li>
-        </ul>
+        <div class="wordmark"><span class="logo-mark"></span>知屿</div>
+        <h1>团队知识库</h1>
+        <p>查找内部资料，随时核对答案的出处。</p>
       </div>
     </section>
-
-    <!-- 右侧毛玻璃表单卡片 -->
     <section class="auth-panel">
       <div class="auth-card">
         <div class="auth-card-head">
           <h2 class="auth-card-title">欢迎回来</h2>
-          <p class="auth-card-sub">登录后即可与你的知识库对话</p>
+          <p class="auth-card-sub">使用内部账号登录知屿工作台</p>
         </div>
 
         <el-form
@@ -97,7 +79,7 @@ async function handleSubmit() {
           @keyup.enter="handleSubmit"
           @submit.prevent
         >
-          <el-form-item prop="username">
+          <el-form-item prop="username" label="账号">
             <el-input
               v-model="form.username"
               size="large"
@@ -107,7 +89,7 @@ async function handleSubmit() {
             />
           </el-form-item>
 
-          <el-form-item prop="password">
+          <el-form-item prop="password" label="密码">
             <el-input
               v-model="form.password"
               type="password"
@@ -118,12 +100,12 @@ async function handleSubmit() {
             />
           </el-form-item>
 
-          <el-form-item prop="captcha_code">
+          <el-form-item prop="captcha_code" label="图形验证码">
             <CaptchaInput ref="captchaRef" v-model:code="form.captcha_code" v-model:captcha-id="form.captcha_id" />
           </el-form-item>
 
           <el-button type="primary" class="auth-submit btn-gradient" :loading="submitting" @click="handleSubmit">
-            登 录
+            登录工作台
           </el-button>
         </el-form>
 

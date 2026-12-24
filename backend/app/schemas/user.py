@@ -72,5 +72,7 @@ class LoginData(BaseModel):
 class UserRegisterOut(ORMSchema):
     """注册成功返回。"""
 
+    status: str
+
     id: int
     username: str
