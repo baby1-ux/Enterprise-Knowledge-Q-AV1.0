@@ -6,7 +6,7 @@
 
 ## 1. 统一响应结构
 
-除流式接口外，所有接口返回：
+常规接口返回以下 JSON。SSE 问答、Markdown 导出和 Excel 模板下载成功时分别返回事件流或文件。
 
 ```json
 { "code": 0, "message": "ok", "data": {} }
@@ -19,7 +19,7 @@
 
 ## 2. 鉴权
 
-除 `/api/auth/captcha`、`/api/auth/register`、`/api/auth/login` 外，所有接口都需要请求头：
+除 `/api/health`、`/api/auth/captcha`、`/api/auth/register`、`/api/auth/login` 外，所有接口都需要请求头：
 
 ```
 Authorization: Bearer <access_token>
@@ -49,10 +49,12 @@ Authorization: Bearer <access_token>
 成功：
 
 ```json
-{ "code": 0, "message": "注册成功", "data": { "id": 1, "username": "zhangsan" } }
+{ "code": 0, "message": "注册成功", "data": { "id": 1, "username": "zhangsan", "status": "pending" } }
 ```
 
 错误场景（HTTP 400，`message` 中文说明）：`两次输入的密码不一致`、`验证码错误或已过期`、`该用户名已被注册`。
+
+默认启用 `app.require_approval`，新用户状态为 `pending`，管理员审批后变为 `active`。关闭审批时新用户直接为 `active`。待审批和已停用账号无法登录。
 
 ### 2.3 登录
 
@@ -72,9 +74,15 @@ Authorization: Bearer <access_token>
 
 ### 2.4 当前用户
 
-`GET /api/auth/me` → `data: { "id": 1, "username": "zhangsan" }`
+`GET /api/auth/me` 返回用户资料、角色与管理员标识，示例见第 9.2 节。
+
+### 2.5 退出登录
+
+`POST /api/auth/logout` 返回 `data: {"logout":true}`。前端清除本地令牌，接口本身不撤销已签发令牌。
 
 ## 3. 知识库
+
+列表和创建接口同时接受 `GET /api/kb`、`POST /api/kb` 及下文带尾斜杠的路径。
 
 ### 3.1 知识库列表
 
@@ -85,14 +93,15 @@ Authorization: Bearer <access_token>
   { "id": 1, "name": "产品手册", "description": "产品说明书合集",
     "retrieval_mode": "hybrid", "visibility": "private", "owner_id": 1,
     "access_type": "owner", "can_write": true,
-    "doc_count": 3, "chunk_count": 128, "created_at": "2026-07-10 10:00:00" }
+    "doc_count": 3, "chunk_count": 128, "standard_count": 5, "created_at": "2026-07-10 10:00:00" }
 ] }
 ```
 
+- `standard_count` 为该库的标准问答条数，与文档和分块数量分别统计。
 - `keyword` 按知识库名称模糊搜索（可选，为空返回全部）。
 - 只返回**当前用户可访问**的知识库：本人所有（`access_type=owner`）+ 角色授权（`role`）+ 人员直授（`member`）+ 全员可见（`visibility=all`）；管理员额外可见全部。
 - `can_write=false` 表示仅有只读权限（可检索/查看，不能上传/编辑/删除）。
-- `visibility` 取值：`private`（仅所有者）/ `role`（被授权角色可读）/ `all`（全员只读）。
+- `visibility` 取值：`private`（默认仅所有者和管理员，支持人员直授）/ `role`（被授权角色可读）/ `all`（全员只读）。
 
 ### 3.2 创建知识库
 
@@ -129,10 +138,12 @@ Authorization: Bearer <access_token>
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `file` | File | 支持 pdf、ppt/pptx、md、markdown、txt、png/jpg/jpeg/bmp/webp、docx |
+| `file` | File | 正式模式支持 pdf、pptx、md、markdown、txt、doc、docx、png/jpg/jpeg/bmp/webp。旧版 ppt 需另存为 pptx |
 | `chunk_size` | int | 文本切块大小，100~2000，默认 500 |
 | `chunk_overlap` | int | 重叠大小，0 ≤ overlap < chunk_size，默认 50 |
 | `retrieval_mode` | string | `dense` 稠密检索 / `hybrid` 混合检索，默认 `hybrid` |
+
+`chunk_size` 和 `chunk_overlap` 控制子块。父块大小为子块大小的 3 倍，分块数据按父块编号关联。演示模式的扩展名清单见 [样例说明](../data/README.md)。
 
 返回 `data` 为文档对象（`status=pending`），后端在后台异步解析、切块、向量化；前端用 4.3 轮询进度。
 
@@ -215,9 +226,8 @@ Authorization: Bearer <access_token>
 } }
 ```
 
-- `keyword` 必填（1~100 字），按分块内容模糊搜索，结果带文档名与知识库名。
-- `kb_ids` 可选（可重复传多个）；不传则搜索当前用户名下全部知识库；传入非本人知识库 ID 会被忽略。
-- 仅返回当前用户的数据（按用户隔离）。
+- `keyword` 必填（至少 1 字），按分块内容模糊搜索，结果带文档名与知识库名。
+- `kb_ids` 可选（可重复传多个）；不传时在当前用户可读的知识库中搜索。传入时只在授权范围内搜索。
 
 ## 6. 对话
 
@@ -289,6 +299,9 @@ Authorization: Bearer <access_token>
 
 - `feedback`：用户对助手回答的反馈，`like` / `dislike` / `null`（未反馈）。
 
+- `pipeline` 为本轮处理路径，与流式结束事件同名字段一致，可为空。调研结果另存于 `research`。
+- 标准问答的引用带 `standard_id`、`kb_id`、`kb_name`，`doc_name` 为“管理员标准问答”，`preview` 为问题，`score` 为 `null`。此类引用没有文档或分块 ID，不应生成文档跳转链接。
+
 ### 6.7 流式问答（SSE）
 
 `POST /api/chat/stream`，请求体：
@@ -301,9 +314,9 @@ Authorization: Bearer <access_token>
 
 - `session_id` 必填；`kb_ids`/`model` 及其他参数可选，缺省使用会话已保存的值。
 - `research` 为本轮可选布尔值，默认 `false`。设为 `true` 时，跨库调研 Agent 只查询已选且当前可读的知识库。没有可读库时提示选择，普通问答行为保持不变。
-- 调研模式在 `start` 和 `retrieval` 之间发送 `agent` 进度快照。按本轮问题规划最多 4 项，逐项检索，必要时按关键词补查一次。历史消息的 `research` 字段保存最终快照，普通消息为空。关键词补查的引用分数为 `null`。
+- 调研模式在 `start` 后、回答片段之前发送 `agent` 进度快照。按本轮问题规划最多 4 项，逐项检索，必要时按关键词补查一次。历史消息的 `research` 字段保存最终快照，普通消息为空。关键词补查的引用分数为 `null`。
 - 响应为 `text/event-stream`（前端用 `fetch` + `ReadableStream` 解析，`Accept: text/event-stream`）。
-- 事件顺序：
+- 下例展示有引用的普通问答。只有存在引用时才发送 `retrieval`，异常时 `error` 替代 `done`。
 
 ```
 event: start
@@ -319,7 +332,12 @@ event: delta
 data: {"content":"【产品手册】……"}
 
 event: done
-data: {"assistant_message_id":22,"answer":"完整答案","finish_reason":"stop"}
+data: {"assistant_message_id":22,"answer":"根据【产品手册】……","finish_reason":"stop","retrieval_warning":"","citation_count":1,"pipeline":{"classifier":"bert","bert_label":"direct","confidence":0.972,"threshold":0.8,"route":"direct","queries":1,"recall":"hybrid","children":9,"parents":3,"rerank":"ok"}}
+```
+
+异常结束示例
+
+```
 
 event: error
 data: {"message":"大模型调用失败：……"}
@@ -328,7 +346,21 @@ data: {"message":"大模型调用失败：……"}
 - 前端必须以 `done` 或 `error` 作为结束标志；`delta` 累积为最终答案。
 - 若会话不存在/不属于当前用户 → HTTP 404；无可用知识库分块时仍会正常回答，并提示未检索到相关内容。
 
-调研进度示例
+#### 如何读取 `done.pipeline`
+
+| 字段 | 取值与含义 |
+| --- | --- |
+| `route` | 直接复用时为 `standard`、`redis` 或 `bm25`。其余为 `general` 通用、`direct` 直接、`hyde` 假设答案、`subqueries` 子问题、`step_back` 回溯 |
+| `classifier` | `bert` 本地决策、`deepseek` 模型规划、`rules` 规划失败后使用规则。未选库、复用答案等情况可缺省 |
+| `bert_label`、`confidence`、`threshold` | 本地预测类别、置信度和采纳阈值。低置信度时以最终 `route` 为准 |
+| `fallback` | `low_confidence` 低于阈值、`too_long` 超长、`unavailable` 无法推理。未配置模型目录时可直接进入 DeepSeek，字段缺省 |
+| `queries`、`recall` | 查询条数和实际召回方式。后者为 `dense`、`hybrid` 或 `keyword`，与高频问答命中的 `route=bm25` 含义不同 |
+| `children`、`parents`、`rerank` | 召回子块数、候选父块数、重排结果（`ok`、`skipped`、`fallback`） |
+| `degraded`、`source_id` | 检索异常降级时可见 `degraded=true`。个人问答复用时 `source_id` 为原回答消息 ID |
+
+字段按实际执行的步骤出现。跨库调研和普通离线摘录可以返回 `pipeline: null`。BERT 置信度只反映分类判断，不代表回答正确率。
+
+#### 调研进度示例
 
 ```
 event: agent
@@ -379,8 +411,13 @@ data: {"planner":"rules","steps":[{"query":"入职带什么","status":"found","r
 | `message_count` / `answer_count` | 消息总数 / 助手回答数 |
 | `today_answer_count` | 今日回答数（以数据库服务器时钟界定「今天」，按用户隔离） |
 
-- 所有计数按当前登录用户隔离，其它用户的数据不计入。
+- 知识库、文档和分块按当前可读范围统计，包含共享库。会话、消息和回答只统计当前用户自己的记录。
 - `knowledge_base_count` / `document_count` / `chunk_count` 按「可访问」口径统计（含被授权与全员可见的知识库）。
+
+### 8.1 工作台与收藏
+
+- `GET /api/system/documents` 返回可读文档，附带 `kb_name`、`favorite` 和 `updated_at`。默认取最近更新的 12 条，可用 `keyword` 按文件名筛选，或传 `favorites=true` 只查本人收藏。
+- `PUT /api/system/favorites/{doc_id}` 和 `DELETE /api/system/favorites/{doc_id}` 分别收藏、取消收藏，返回 `data.favorite`。
 
 ## 9. 角色与权限管理（RBAC）
 
@@ -392,12 +429,12 @@ data: {"planner":"rules","steps":[{"query":"入职带什么","status":"found","r
 | `user_roles` | 用户-角色绑定（多对多） |
 | `kb_roles` | 知识库-角色授权（`can_read` / `can_write`） |
 | `kb_members` | 知识库单用户直授（解决「只给某一个人」的零散场景） |
-| `knowledge_bases.visibility` | `private`（仅所有者）/ `role`（被授权角色可读）/ `all`（全员只读） |
+| `knowledge_bases.visibility` | `private`（默认仅所有者和管理员，支持人员直授）/ `role`（被授权角色可读）/ `all`（全员只读） |
 
 权限判定优先级：**admin 角色 > 所有者 > 角色授权 > 人员直授 > 可见范围（all）**。
 
 - 旧库升级后所有知识库默认 `private`，存量用户自动补发 `viewer` 角色（`init_db` 自动完成，零手工迁移）。
-- 注册时新用户默认获得 `viewer`；命中 `config.app.admin_usernames` 名单的账号同步获得 `admin`。
+- 注册时新用户获得 `viewer`。通过 `python scripts/create_admin.py` 初始化正式库的首位管理员，后续由管理员分配角色。
 
 ### 9.2 当前用户信息（含角色）
 
@@ -418,6 +455,7 @@ data: {"planner":"rules","steps":[{"query":"入职带什么","status":"found","r
 | POST | `/api/admin/roles` | 创建角色 `{"code":"sales","name":"销售组","description":""}` |
 | PUT | `/api/admin/roles/{role_id}` | 更新角色名称/说明（`code` 不可变） |
 | DELETE | `/api/admin/roles/{role_id}` | 删除自定义角色（内置角色返回 400） |
+| GET | `/api/admin/roles/{role_id}/kbs` | 读取角色的知识库授权 |
 | PUT | `/api/admin/roles/{role_id}/kbs` | 为角色批量分配知识库（覆盖式） |
 
 ```json
@@ -430,6 +468,7 @@ data: {"planner":"rules","steps":[{"query":"入职带什么","status":"found","r
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/admin/users` | 用户列表（含 `roles`、`is_admin`、`kb_count`） |
+| PUT | `/api/admin/users/{user_id}/status` | 请求体 `{"status":"active"}` 批准或恢复，`{"status":"disabled"}` 停用。不能修改自己的状态。返回用户 ID 和新状态，状态变化后旧令牌失效 |
 | PUT | `/api/admin/users/{user_id}/roles` | 为用户分配角色（覆盖式，至少保留一个角色） |
 
 ```json
@@ -455,3 +494,17 @@ data: {"planner":"rules","steps":[{"query":"入职带什么","status":"found","r
 - 返回 `data` 含 `visibility`、`roles`（角色授权明细）、`members`（人员直授明细）。
 - 非管理员调用第 9.3 / 9.4 节接口返回 HTTP 403。
 - 删除知识库会自动清理引用它的会话配置；被收回权限后，历史会话再次提问时自动剔除该 KB（不报错）。
+
+## 10. 标准问答导入（仅管理员）
+
+1. `GET /api/admin/standard-qa/template` 下载 `standard-qa.xlsx`，前端按二进制文件接收。
+2. `POST /api/admin/kb/{kb_id}/standard-qa/import` 使用 `multipart/form-data`。必填字段 `file` 为单工作表的 `.xlsx`，可选布尔字段 `overwrite` 默认 `false`。
+3. 首行两列依次为“问题”和“标准答案”（兼容“答案”）。文件最多 2 MiB、1,000 条数据，问题最多 512 字，答案最多 8,000 字。公式、缺项或表内重复等校验失败时整批取消。
+
+成功响应示例
+
+```json
+{"code":0,"message":"导入完成","data":{"created":12,"updated":2,"skipped":1}}
+```
+
+同库已有问题默认跳过。`overwrite=true` 时只更新有变化的记录，未变化的记录仍计入 `skipped`。正式模式下标准问答按知识库保存在 MySQL，无需写入向量集合。选中多个可读库且同题命中时，按库分别返回答案及引用。

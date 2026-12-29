@@ -1,34 +1,37 @@
 # 企业内部知识问答系统（RAG）
 
-基于 **企业自有内容知识库** 的检索增强问答系统：上传离线文档 → 自动解析切块 → 向量化入库 → 多知识库检索 → **DeepSeek 流式作答**，答案带引用来源。
+知屿把企业文档、管理员维护的标准问答和个人历史问答放在同一个提问入口。用户只能检索自己有权读取的知识库，回答下方可查看本轮处理路径和引用。
 
-- 场景价值：客服售后、产品手册、规章制度、培训资料等「企业内部知识多、查起来慢、答起来不一致」的问题，用一套可溯源的知识问答替代人工翻文档。
-- 全栈实现：FastAPI + MySQL + Milvus + DeepSeek（后端）、Vue 3 + Vite + Element Plus（前端）、pytest（测试）。
+[问答流程图（PDF）](知屿RAG问答流程图.pdf) · [项目介绍](项目介绍.md) · [接口文档](docs/API.md) · [前端说明](frontend/README.md) · [样例文档](data/README.md)
 
-> **模型分工**：对话生成使用 **DeepSeek**（`deepseek-chat` 默认，可选 `deepseek-reasoner`）；
-> 文本向量化、重排与图片 OCR 使用 **DashScope**（DeepSeek 暂未提供向量化 / 多模态 OCR 接口）。
-> 因此需要两个 Key：`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`（也可把 `embedding.provider` 改为 `local_bge_m3` 或 `hash` 免掉后者）。
+| 运行方式 | 适用场景 | 准备工作 |
+| --- | --- | --- |
+| 本地演示 · `npm run dev:demo` | 注册审批、权限、上传、原文摘录和跨库调研 | 安装前后端依赖即可。使用 SQLite、内存向量库和虚构资料，不运行 BERT 或 DeepSeek |
+| 正式问答 · `npm run dev` | 验证五分类、DeepSeek 兜底、混合检索及生成 | MySQL、Milvus、DeepSeek 和通义密钥。Redis 和本地 BERT 均可独立降级 |
 
----
+首次运行请先完成第四节的依赖安装。想观察 BERT 时，还需按第二节准备模型，并使用正式问答模式。
 
 ## 一、核心能力
 
 | 模块 | 能力 |
 | --- | --- |
-| 账号体系 | 注册（4 字段：账号/密码/确认密码/图形验证码）、登录（3 字段）、图形验证码（一次性、5 分钟有效）、JWT 登录态、**登录防爆破**（同一账号连续失败 5 次锁定 10 分钟，验证码错误不连坐） |
+| 账号体系 | 注册后默认待审批、登录（3 字段）、图形验证码（一次性、5 分钟有效）、JWT 登录态、**登录防爆破**（同一账号连续失败 5 次锁定 10 分钟，验证码错误不连坐） |
+| 标准问答 | 管理员按库导入 Excel。规范化后精确命中时直接返回标准答案和所属库 |
+| 个人问答 | Redis 缓存消息编号，MySQL 保存可复用问答关联。复用前重新核验引用 |
+| 意图识别 | 本地 RBT3 五分类。预测不可用或置信度不足时，由 DeepSeek 分类并规划检索 |
 | 权限体系（RBAC） | **角色-知识库授权**：`admin`/`staff`/`viewer` 系统角色 + 自定义角色；知识库三档可见范围（私有 / 角色共享 / 全员只读）+ 人员直授；不同身份只能检索自己可访问的知识库；管理员可统一管理角色与授权 |
 | 知识库 | 多知识库；**名称关键字搜索**；文档列表；删除级联清理分块与向量；每库默认检索方式 |
 | 文档解析 | PDF、PPTX、Markdown、TXT、DOC（Word 97–2003 正文及表格文字）、DOCX、图片（OCR）；按页/按标题保留来源位置；**批量上传**（单次最多 20 个，单文件失败不影响其它） |
 | 切块 | 中文友好的句子级切块，可配置切块大小与重叠大小（100~2000 / 0 ≤ overlap < size） |
-| 向量化 | 默认 DashScope `text-embedding-v4`（DeepSeek 无向量化接口）；可切本地 BGE-M3；离线哈希向量（免密钥演示） |
+| 向量化 | 默认 DashScope `text-embedding-v4`；可切本地 BGE-M3；离线哈希向量（免密钥演示） |
 | 检索 | 稠密检索与混合检索（向量 + BM25），支持直接检索、假设答案、子问题、回溯检索，父块去重后重排 |
-| 知识检索 | **跨库分块搜索**：按内容关键字检索用户名下全部（或指定）知识库的分块，结果可跳转文档 |
+| 知识检索 | **跨库分块搜索**：按内容关键字检索用户有权读取的全部（或指定）知识库的分块，结果可跳转文档 |
 | 问答 | **DeepSeek** `deepseek-chat` 默认、`deepseek-reasoner` 可选，SSE 流式输出；支持温度 / topP / 最长输出 token / 历史对话轮数；多知识库同时检索 |
 | 跨库调研 Agent | 将复合问题拆成最多 4 项，逐项检索并按需补查，列出原文、出处和未命中项。可展开调研记录，支持离线答辩 |
 | 溯源 | 回答中的 `[1][2]` 与引用面板（文档名、页码、相似度、原文预览）一一对应 |
 | 问答反馈 | 助手回答支持**点赞 / 点踩 / 取消**，反馈落库持久化 |
 | 对话导出 | 一键导出会话为 **Markdown 文件**（含问答、引用来源清单与推理参数） |
-| 统计面板 | **用量统计**：知识库 / 文档 / 分块 / 会话 / 消息 / 累计回答 / 今日回答（按用户隔离） |
+| 统计面板 | **用量统计**：知识库 / 文档 / 分块 / 会话 / 消息 / 累计回答 / 今日回答（资料统计按可读库，会话统计按本人） |
 | 知识维护 | 分块分页预览、关键字搜索、编辑（自动重新向量化）、启停（不参与检索）、删除 |
 | 工程化 | YAML 集中配置 + `.env` 覆盖、控制台与文件双通道日志（按天滚动 + 错误单独留存）、统一响应结构、中文提示词与错误信息、**升级自动补列**（新增字段无需手工 ALTER TABLE） |
 
@@ -37,25 +40,29 @@
 ## 二、检索链路（RAG 流水线）
 
 ```
-离线侧（知识入库）                              在线侧（问答生成）
-─────────────────────────────                  ─────────────────────────────
-上传文件 (PDF/PPT/MD/图片/DOC/DOCX/TXT)         用户问题
-    │                                              │
-    ├─ 根据格式解析文字                             ├─ 校验知识库权限，读取会话
-    ├─ 在解析段落或页内切分父块                     ├─ 标准问答 → Redis → BM25 高频问题，命中则返回答案和来源
-    ├─ 父块拆成带重叠的子块                         ├─ 本地 BERT 五分类 → 低置信度由 DeepSeek 规划
-    ├─ 通义向量化子块并写入 Milvus                 ├─ 资料问题 → 直接 / 假设答案 / 子问题 / 回溯
-    └─ MySQL 记录子块文字及父块编号                 ├─ 向量 + BM25 双路召回（也可以选择纯稠密）
-                                                   ├─ 按父块编号回查有效正文、去重、用原问题重排
-                                                   ├─ 取 Top 5，再按上下文预算裁剪引用列表
-                                                   ├─ 组装中文提示词（角色规则 + 参考资料[1..n] + 历史轮数）
-                                                   ├─ DeepSeek 流式生成（SSE: start/retrieval/delta/done）
-                                                   └─ 落库答案 + 引用信息，前端逐字渲染并可展开引用
+文档上传 → 提取文本 → 划分父块 → 切分重叠子块 → 子块向量写入 Milvus
+                                             └→ 正文和父块编号写入 MySQL
+
+用户提问 → 校验会话和知识库权限
+  ├─ 跨库调研 → 拆成 1～4 个子问题 → 逐项检索与补查 → 汇总原文和缺失项
+  └─ 普通问答（在线）
+       ├─ 未选可读库 → DeepSeek 通用问答
+       └─ 已选可读库 → 标准问答 → 符合条件时查 Redis、MySQL 高频问答
+            ├─ 命中 → 直接返回已存答案与来源
+            └─ 未命中 → 本地 BERT 分类，必要时由 DeepSeek 兜底
+                 ├─ 通用问答 → 跳过检索
+                 └─ 直接 / 假设答案 / 子问题 / 回溯 → 召回子块 → 合并排名
+                      → 回查并去重父块 → 重排 → 取最多 5 块，按 6,000 字符预算组装上下文
+                 → DeepSeek 生成回答 → SSE 返回 → 保存消息和处理路径
 ```
+
+默认父块大小为子块的 3 倍，即 1,500 字符。子块默认 500 字符，重叠最多 50 字符。切分由本地程序完成，不消耗大模型 token。图片 OCR、向量化、重排和回答生成按配置调用外部服务。
+
+多个知识库共用 Milvus 的 `rag_chunks` 集合，按可读的 `kb_id` 过滤。切换到本地 BERT 只改变提问时的分类方式，无需重建已有文档向量。
 
 ### 从 Excel 导入标准问答
 
-管理员在「系统管理 → 标准问答」下载模板，选择目标知识库并上传单工作表的 `.xlsx` 文件。第一行保留「问题」「标准答案」，从第二行起每行一对。每批最多 1000 行、2 MB，问题不超过 512 字，答案不超过 8000 字。带前导零的编号请按文本填写。公式、缺项或同表重复问题会使整批取消，并显示错误行号。库内同题默认跳过，勾选更新后可替换答案，其他条目不变。
+管理员在「系统管理 → 标准问答」下载模板，选择目标知识库并上传单工作表的 `.xlsx` 文件。第一行保留「问题」「标准答案」，从第二行起每行一对。每批最多 1000 行、2 MiB，问题不超过 512 字，答案不超过 8000 字。带前导零的编号请按文本填写。公式、缺项或同表重复问题会使整批取消，并显示错误行号。库内同题默认跳过，勾选更新后可替换答案，其他条目不变。
 
 用户在普通问答中选中有阅读权限的库即可使用，无需先上传文档。忽略首尾空白、常见的“请问”前缀及结尾问号等标点后，问题一致便直接返回标准答案，不调用模型。多库同题会分库展示。未命中时继续个人高频问答和模型检索。跨库调研 Agent 仍按原文检索。
 
@@ -75,7 +82,13 @@
 
 **模型与语料** 位于 D 盘 `D:/ai_demo/缓存/codex/RAG/intent-bert`，没有打包进 Git。迁移时复制其中的 `model` 目录（含 intent.onnx、tokenizer.json、config.json），将 `RAG_INTENT_DIR` 指向新目录，安装项目依赖后重启后端。若要关闭本地分类，可把 `rag.intent_dir` 设为空字符串。
 
-**训练复现** 使用独立训练环境 Python 3.12、torch 2.5.1+cu121、transformers 4.49.0、tokenizers 0.21.4、numpy 2.2.6、msgpack 1.2.4、onnx 1.19.1、onnxruntime 1.31.1。训练目录下的 `rbt3/` 需保留上游版本 `0aa0527ff4170f29e1dfd3eb6ef60dc67e1bf75c` 的 config.json、vocab.txt、flax_model.msgpack。数据由同目录的 make_data.py 合成，dataset/ 内分 train.csv、validation.csv、test.csv，列名为 label、question。可复制到新目录后用下列命令训练，避免覆盖当前模型。
+**从 GitHub 克隆后启用模型**
+
+1. 取得已训练的模型目录，确认其中有 `intent.onnx`、`tokenizer.json`、`config.json`。仓库包含推理和训练代码，未附带权重、数据生成脚本或训练集。
+2. 在项目根目录的 `.env` 中设置 `RAG_INTENT_DIR` 为上述三个文件所在目录的绝对路径，重启后端。未配置时使用 `config.yaml` 中的本机路径。
+3. 在正式模式下选择可读库，关闭跨库调研，开新会话提一个未命中标准问答或个人缓存的问题。查看回复下方的分类路径，或检查 SSE 的 `done.pipeline`。若 `fallback=unavailable`，先检查模型路径和依赖。
+
+**使用本机训练材料复现** 使用独立训练环境 Python 3.12、torch 2.5.1+cu121、transformers 4.49.0、tokenizers 0.21.4、numpy 2.2.6、msgpack 1.2.4、onnx 1.19.1、onnxruntime 1.31.1。训练目录下的 `rbt3/` 需保留上游版本 `0aa0527ff4170f29e1dfd3eb6ef60dc67e1bf75c` 的 config.json、vocab.txt、flax_model.msgpack。数据由本机训练目录的 make_data.py 合成，dataset/ 内分 train.csv、validation.csv、test.csv，列名为 label、question。可复制到新目录后用下列命令训练，避免覆盖当前模型。
 
 ```powershell
 $root = 'D:\ai_demo\缓存\codex\RAG\intent-bert'
@@ -91,7 +104,7 @@ python -B scripts/train_intent.py $root
 
 选中有文档的知识库，关闭跨库调研，使用混合检索。用文档中有明确答案的问题开新对话。回复下方会显示实际路径，刷新后仍可查看。可试用“入职材料和报销流程分别有哪些？”观察是否拆题，策略由模型选择。假设答案只用于检索，最终提示词只引用真实分块。
 
-在相同账号、库、模型及采样设置下，独立问题产生两次带有效引用的完整回答后，第三次相同提问可命中 Redis。也可给首次回答点赞，再开新会话提同一问题，观察 BM25 命中。系统在当前范围最近 500 条可复用问答里匹配，归一化分数须大于 0.85，且仅允许标点、语气词和预设的同义说法有差异。Redis 只保存一小时的消息编号，读取时复查来源。资料变更、撤权、追问或调研模式会限制复用。升级前的历史消息不参与统计。
+个人复用仅适用于不超过 256 字符、没有历史问题或历史问题均与本次相同的在线普通提问。在相同账号、库、检索模式、模型及采样设置下，独立问题产生两次带有效引用的完整回答后，第三次相同提问可命中 Redis。也可给首次回答点赞，再开新会话提同一问题，观察 BM25 命中。系统在当前范围最近 500 条可复用问答里匹配，归一化分数须大于 0.85，且仅允许标点、语气词和预设的同义说法有差异。Redis 只保存一小时的消息编号，读取时复查来源。资料变更、撤权、追问或调研模式会限制复用。升级前的历史消息不参与统计。
 
 已有向量无需重建。旧文档按同文档同页每三个相邻子块推导父块。旧集合无原生 BM25 时，从授权范围读取已启用子块，在应用内计算 BM25 并按排名融合，耗时随分块数增加。重排服务不可用时保留原召回顺序。模型规划和重排会产生额外 API 调用。
 
@@ -117,6 +130,7 @@ rag实战/
 ├── pyproject.toml              # 依赖与 pytest 配置
 ├── run.py                      # 后端启动脚本
 ├── package.json                # 根目录 npm 命令（dev/test/build，转发到前后端）
+├── 知屿RAG问答流程图.pdf        # 在线问答、跨库调研和文档入库
 ├── docs/API.md                 # 前后端接口契约（唯一约定）
 ├── data/                       # 离线文档目录 + samples 样例文档
 ├── backend/app/
@@ -124,11 +138,13 @@ rag实战/
 │   ├── core/                   # 配置、日志、安全（密码/JWT）、验证码、统一异常
 │   ├── db/                     # SQLAlchemy 模型与会话
 │   ├── schemas/                # Pydantic 请求/响应契约
-│   ├── api/                    # 依赖注入 + 路由（auth / kb / chat / system）
+│   ├── api/                    # 依赖注入 + 路由（auth / kb / chat / admin / system）
 │   └── services/               # 解析、切块、向量化、向量库、检索、重排、提示词、LLM、业务
 ├── frontend/
-│   └── src/                    # Vue3：views(6) + components(5) + api + stores + styles
+│   └── src/                    # Vue3：views + components + api + stores + styles
 ├── scripts/
+│   ├── create_admin.py         # 正式环境初始化管理员
+│   ├── train_intent.py         # 本地意图模型微调、评估与 ONNX 导出
 │   ├── check_keys.py           # 两个 API Key 连通性自检（向量化 + 对话 + 推理模型）
 │   ├── dev.js / py.js          # 跨平台一键启动 / Python 解析（供根目录 npm 命令使用）
 │   ├── smoke_e2e.py            # 端到端冒烟：建库→上传→解析入库→检索→流式问答→引用
@@ -136,7 +152,7 @@ rag实战/
 │   ├── dev_local.py            # 本地演示模式启动（SQLite + 内存向量库，无需 Docker）
 │   ├── dev.ps1                 # 一键启动前后端（Windows PowerShell，支持 -Demo/-Install）
 │   ├── clean_orphans.py        # 清理数据库已无记录的上传文件（--dry-run 预演）
-│   └── ui_flow_check.py        # 前后端联调自检（经 Vite 代理跑完整业务流）
+│   └── ui_flow_check.py        # 旧版注册登录自检，默认审批模式下无法直接登录
 └── tests/                      # pytest 单元测试与接口测试（默认离线可跑）
 ```
 
@@ -144,33 +160,37 @@ rag实战/
 
 ## 四、快速开始
 
-> 环境要求：Python ≥ 3.10（推荐 3.12/3.13）、Node ≥ 18、Docker（MySQL / Milvus）。
+> 环境要求：Python ≥ 3.10（推荐 3.12）、uv、Node.js ≥ 18 和 npm。正式模式使用 Docker Compose 启动 MySQL、Milvus 和 Redis。
 
-### 1. 启动 Redis、MySQL 与 Milvus
+### 1. 准备配置并启动数据库
+
+仅做离线演示时，跳到第 2 步，安装后端依赖后执行 `npm --prefix frontend ci` 和 `npm run dev:demo`。演示账号见第六节。
+
+正式模式下，首次运行先将 `.env.example` 复制为 `.env`。已有配置请保留。先设置 `MYSQL_PASSWORD` 再初始化 MySQL 数据卷，已有数据卷需使用原密码。
 
 ```bash
-docker compose up -d          # 首次会拉取镜像
-docker compose ps             # redis / mysql / etcd / minio / milvus 均为 healthy
+docker compose up -d
+docker compose ps             # 确认 redis、mysql、etcd、minio、milvus 健康
 ```
 
 ### 2. 安装后端依赖
 
 ```bash
 uv sync --extra dev --no-install-project    # 本项目无可安装的 Python 包，跳过项目自身打包
-# 或在已激活的 venv 中：pip install ".[dev]" --no-build-isolation
 ```
 
 > Windows 下用 `.venv\Scripts\python.exe` 执行后续命令；Linux/macOS 用 `.venv/bin/python`。
 
-### 3. 填写配置
+### 3. 安装前端依赖并填写模型配置
 
 ```bash
-copy .env.example .env        # Windows；Linux/macOS 用 cp
+# 在项目根目录安装前端依赖，已安装可跳过
+npm --prefix frontend ci
 ```
 
-编辑 `config.yaml`（或 `.env`）中的关键项：
+在 `.env` 中填写 `DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`，并为 `RAG_SECRET_KEY` 设置独立随机值。未设置签名密钥时，后端每次启动会生成新值，已有登录令牌会失效。不要将真实密钥写入 Git 跟踪的文件。
 
-| 配置项 | 说明 |
+| 配置项 || 配置项 | 说明 |
 | --- | --- |
 | `llm.api_key` | **DeepSeek** API Key（也可用环境变量 `DEEPSEEK_API_KEY`） |
 | `llm.base_url` | DeepSeek 兼容接口地址，默认 `https://api.deepseek.com/v1` |
@@ -180,6 +200,7 @@ copy .env.example .env        # Windows；Linux/macOS 用 cp
 | `milvus.host` / `milvus.port` | Milvus 地址，默认 `127.0.0.1:19530` |
 | `embedding.provider` | `dashscope`（默认）/ `local_bge_m3` / `hash`（离线演示） |
 | `milvus.provider` | `milvus`（默认）/ `memory`（无需 Milvus，本地演示与单测） |
+| `rag.intent_dir` | 可用 `RAG_INTENT_DIR` 覆盖。模型缺失时使用 DeepSeek 规划 |
 | `rag.redis_url` | 本机 Redis 默认使用 16379 端口，留空或不可用时回退到数据库高频问答 |
 | `rerank.enabled` | 是否开启重排（项目配置默认开启 gte-rerank-v2） |
 | `rag.chunk.*` / `rag.retrieval.*` | 默认切块与检索参数 |
@@ -188,16 +209,18 @@ copy .env.example .env        # Windows；Linux/macOS 用 cp
 ### 4. 启动后端
 
 ```bash
+# 仅在正式库还没有管理员时运行，按提示输入新账号和 12～64 位密码
+python scripts/create_admin.py
+
 python run.py                 # http://127.0.0.1:8000/docs
 ```
 
-首次启动会自动创建数据库、数据表、上传与日志目录。
+首次启动会自动初始化数据库、数据表和运行目录。启动后可在 [本机接口文档](http://127.0.0.1:8000/docs) 查看路由，在 [健康检查](http://127.0.0.1:8000/api/health) 查看数据库与向量服务状态。
 
 ### 5. 启动前端
 
 ```bash
 cd frontend
-npm install
 npm run dev                   # http://127.0.0.1:5173（/api 代理到 8000）
 ```
 
@@ -215,7 +238,7 @@ npm run dev                   # http://127.0.0.1:5173（/api 代理到 8000）
 
 ### 6. 体验
 
-1. 注册账号（需填图形验证码）→ 登录。
+1. 使用已启用的账号登录。注册账号默认待审批，管理员在「系统管理 → 用户管理」通过申请后，用户才能登录。
 2. 「知识库」→ 新建知识库 → 进入文档列表 → 上传 `data/samples/` 下的样例文档（可设置切块大小 / 重叠 / 稠密或混合检索）。
 3. 解析完成后进入「对话」→ 勾选知识库 → 提问，答案右侧「引用来源」可查看命中的原文分块。
 
@@ -223,7 +246,7 @@ npm run dev                   # http://127.0.0.1:5173（/api 代理到 8000）
 
 ## 五、接口
 
-完整契约见 [`docs/API.md`](docs/API.md)，统一响应：
+常用接口见 [`docs/API.md`](docs/API.md)，统一响应：
 
 ```json
 { "code": 0, "message": "ok", "data": {} }
@@ -233,15 +256,17 @@ npm run dev                   # http://127.0.0.1:5173（/api 代理到 8000）
 
 | 分组 | 路径 |
 | --- | --- |
-| 鉴权 | `GET /api/auth/captcha`、`POST /api/auth/register`、`POST /api/auth/login`、`GET /api/auth/me` |
+| 鉴权 | `GET /api/auth/captcha`、`POST /api/auth/register`、`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/logout` |
 | 知识库 | `GET/POST /api/kb/`（支持 `?keyword=` 名称搜索）、`PUT/DELETE /api/kb/{id}` |
 | 文档 | `GET/POST /api/kb/{id}/documents`、`POST /api/kb/{id}/documents/batch`（批量上传）、`GET /api/kb/documents/{id}/status`、`POST .../reparse`、`DELETE .../{id}` |
 | 分块 | `GET /api/kb/documents/{id}/chunks`、`GET /api/kb/chunks/search`（跨库搜索）、`PUT/DELETE /api/kb/chunks/{id}`、`PUT /api/kb/chunks/{id}/enabled` |
 | 对话 | `GET /api/chat/models`、`/api/chat/sessions...`、`POST /api/chat/stream`（SSE）、`GET /api/chat/sessions/{id}/export`（导出 Markdown）、`PUT /api/chat/messages/{id}/feedback`（赞/踩） |
+| 标准问答 | `GET /api/admin/standard-qa/template`、`POST /api/admin/kb/{kb_id}/standard-qa/import` |
+| 账号审批 | `PUT /api/admin/users/{user_id}/status` |
 | 系统 | `GET /api/health`、`GET /api/system/stats`（用量统计） |
 | 权限管理 | `GET/POST/PUT/DELETE /api/admin/roles`、`PUT /api/admin/roles/{id}/kbs`、`GET /api/admin/users`、`PUT /api/admin/users/{id}/roles`、`GET/PUT /api/admin/kb/{id}/permission`（详见 `docs/API.md` 第 9 节） |
 
-SSE 事件：`start` → `retrieval` → `delta`… → `done`（异常为 `error`）。
+SSE 正常顺序为 `start` → 调研时的 `agent` 进度 → 有引用时的 `retrieval` → `delta` 回答片段 → `done`。异常以 `error` 结束。普通问答的 `done.pipeline` 记录本轮分类和检索路径。
 
 ---
 
@@ -253,7 +278,7 @@ python -m pytest tests/ -v                            # 全部用例（SQLite + 
 python -m pytest tests/ -v -m "not integration"       # 排除集成用例
 ```
 
-**最近一次实测结果：195 个用例，193 passed、2 skipped（集成用例默认跳过），耗时约 85s。**
+代码版本 `208c0c4` 共收集 233 项测试，离线运行通过 231 项，跳过 2 项真实服务集成测试。前端 Vite 构建通过。测试数量与模型的分类准确率分别统计。
 
 上线前的真实链路自检（会真实调用接口，消耗额度）：
 
@@ -263,23 +288,13 @@ python -m pytest tests/ -v -m "not integration"       # 排除集成用例
 .venv\Scripts\python.exe scripts/smoke_new_features.py  # 新功能全链路：统计/批量上传/跨库搜索/流式问答/反馈/导出（需真实服务）
 ```
 
-> `smoke_new_features.py` 需要后端以 `captcha.debug_expose: true` 启动（脚本化登录要读取验证码明文，仅限本地调试）。
+> `smoke_new_features.py` 需要本地测试环境开启 `captcha.debug_expose`。启用审批时还需通过环境变量 `RAG_SMOKE_ADMIN` 和 `RAG_SMOKE_PASSWORD` 指定测试管理员。不要在对外环境暴露验证码。
 
 ### 无 Docker 的本地演示模式
 
-没有 MySQL / Milvus 时，可用演示模式跑通全流程（业务数据落 SQLite，向量落内存）：
+安装前后端依赖后，在项目根目录运行 `npm run dev:demo`，访问 <http://127.0.0.1:5173/>。初始演示账号见 [本机演示说明](docs/知屿-内部知识库毕设项目说明.html)（下载或在本地浏览器打开），仅用于本机虚构资料。演示库与正式库相互独立。
 
-```bash
-# 终端 1：后端（内存向量库，进程重启后需重新上传文档）
-.venv\Scripts\python.exe scripts/dev_local.py
-
-# 终端 2：前端
-cd frontend && npm run dev      # http://127.0.0.1:5173
-
-# 终端 3（可选）：自动跑一遍「注册→登录→建库→上传→流式问答」，确认前后端联通
-$env:RAG_DEMO_EXPOSE_CAPTCHA = "1"   # 需用该环境变量重启后端，脚本才能读到验证码明文
-.venv\Scripts\python.exe scripts/ui_flow_check.py --base http://127.0.0.1:5173
-```
+演示数据保存在 `RAG_DEMO_DIR` 指定目录的 SQLite 数据库中，启动时从已有分块恢复内存索引。演示模式仅接收 PDF、PPTX、DOCX、Markdown 和 TXT。普通提问可以命中管理员标准问答，未命中时按原文摘录，不做个人缓存复用、BERT 分类或 DeepSeek 生成。
 
 测试覆盖：
 
@@ -289,6 +304,9 @@ $env:RAG_DEMO_EXPOSE_CAPTCHA = "1"   # 需用该环境变量重启后端，脚�
 | `tests/test_captcha.py` | 验证码生成、渲染、一次性校验、过期 |
 | `tests/test_settings.py` | YAML 加载、环境变量展开（DeepSeek / DashScope 两套 Key）、占位 Key 识别、路径与连接串 |
 | `tests/test_splitter.py` | 切块上限、重叠、页码保留、非法参数 |
+| `tests/test_intent_bert.py` | 本地分类、置信度和降级路径 |
+| `tests/test_answer_pipeline.py` | 查询规划、个人问答复用和父块检索 |
+| `tests/test_standard_qa.py` | Excel 导入校验、权限与标准答案匹配 |
 | `tests/test_parsers.py` | Markdown / TXT / PPTX / 破损 PDF / 不支持类型 |
 | `tests/test_prompt.py` | 中文提示词结构、上下文拼接与截断、历史顺序 |
 | `tests/test_retrieval.py` | 向量化、内存向量库增删、检索、阈值、禁用分块 |
@@ -311,7 +329,7 @@ $env:RAG_DEMO_EXPOSE_CAPTCHA = "1"   # 需用该环境变量重启后端，脚�
 
 离线联调可运行 `npm run dev:demo`。仅将向量化改为 `hash`、向量库改为 `memory` 时，在线对话模型仍需要 API Key。
 
-### 端到端实测样例（真实 DashScope 向量化 + 真实 DeepSeek 回答）
+### 历史端到端样例（真实 DashScope 向量化 + 真实 DeepSeek 回答）
 
 上传 `data/samples/产品保修政策.md`（切块 300 / 重叠 50 / 混合检索）后提问「产品保修期是多久？延保怎么买？」：
 
@@ -323,7 +341,7 @@ $env:RAG_DEMO_EXPOSE_CAPTCHA = "1"   # 需用该环境变量重启后端，脚�
          **延保购买方式**：可在购买产品后 30 天内购买「安心延保」服务，延长至两年，费用为售价的 5%[1]。
 ```
 
-### 前后端联通实测（经 Vite 代理 5173 → 后端 8000）
+### 历史前后端联通样例（经 Vite 代理 5173 → 后端 8000）
 
 ```
 [1/5] 注册成功   [2/5] 登录成功   [3/5] 上传解析：status=success chunks=6
@@ -345,18 +363,18 @@ $env:RAG_DEMO_EXPOSE_CAPTCHA = "1"   # 需用该环境变量重启后端，脚�
 
 ## 八、常见问题
 
-1. **向量维度不一致**：`config.yaml` 修改 `embedding.dimension` 后，请更换 `milvus.collection` 名称或清空集合，否则启动检索时会提示维度不匹配。
-2. **图片解析报 OCR 失败**：OCR 走 DashScope 云端 `qwen-vl-ocr`，需要 `parser.ocr.api_key`（或 `DASHSCOPE_API_KEY`）有效；如本地已装 tesseract，可将 `parser.ocr.provider` 改为 `pytesseract`。
+1. **向量维度不一致**：`config.yaml` 修改 `embedding.dimension` 后，请为新维度创建单独的集合并重新向量化文档。保留旧集合直至迁移验证完成。
+2. **图片解析报 OCR 失败**：OCR 走 DashScope 云端 `qwen-vl-ocr-latest`，需要 `parser.ocr.api_key`（或 `DASHSCOPE_API_KEY`）有效；如本地已装 tesseract，可将 `parser.ocr.provider` 改为 `pytesseract`。
 3. **对话报错「未配置 DeepSeek API Key」**：填写 `config.yaml -> llm.api_key` 或环境变量 `DEEPSEEK_API_KEY`。
-4. **选择 deepseek-reasoner 后温度参数无效**：推理模型不支持 `temperature` / `top_p`，后端会自动忽略（官方行为，不是 bug）。
+4. **选择 deepseek-reasoner 后温度参数无效**：推理模型不支持 `temperature` / `top_p`，后端会自动忽略。
 5. **`.ppt` 无法解析**：请另存为 `.pptx`（python-pptx 不支持旧二进制格式）。
 6. **回答提示「未在知识库中找到相关内容」**：确认对话页已勾选知识库、文档解析状态为「已完成」、分块未被停用。
 7. **流式回答不输出**：检查 `DEEPSEEK_API_KEY` 是否正确（对话）+ `DASHSCOPE_API_KEY` 是否有效（向量化）；接口会以 `error` 事件返回中文原因。
-8. **上传后解析失败提示未配置 DashScope Key**：向量化仍依赖 DashScope；如只用 DeepSeek 一个 Key，可把 `embedding.provider` 改为 `local_bge_m3`（需下载模型）或 `hash`（仅演示，语义检索能力弱）。
+8. **上传后解析失败提示未配置 DashScope Key**。默认向量化、重排和图片 OCR 各自调用通义服务。仅修改 `embedding.provider` 不会改变后两者。纯离线体验请运行 `npm run dev:demo`。
 9. **登录提示「登录失败次数过多，账号已锁定」**：同一账号连续输错 5 次密码会锁定 10 分钟（`config.yaml -> app.login_max_attempts` / `app.login_lock_minutes` 可调整，重启服务也会立即解锁）；验证码输错不计入失败次数。
 10. **升级后启动报「Unknown column」**：新版本启动时会自动为已有数据表补充新增列（如 `chat_messages.feedback`、`knowledge_bases.visibility`），一般无需手工处理；若自动补列失败，可按日志中的表名/列名手工执行 `ALTER TABLE`。
-11. **升级后看不到别人共享的知识库**：RBAC 升级后存量知识库默认 `private`（仅所有者可见），需所有者（或管理员）在知识库卡片「权限」中设置可见范围与角色授权。
-12. **想给自己加管理员**：在 `config.yaml -> app.admin_usernames` 写入账号名后重启服务，该账号**重新注册**（或由已有管理员在「系统管理 → 用户管理」中授予 `admin` 角色）即可。
+11. **升级后看不到别人共享的知识库**：RBAC 升级后存量知识库默认 `private`（默认所有者和管理员可见），需所有者（或管理员）在知识库卡片「权限」中设置可见范围与角色授权。
+12. **如何创建管理员**。正式库首次运行 `python scripts/create_admin.py` 创建新账号。已有账号由其他管理员在「系统管理 → 用户管理」授予 `admin`，注册时填写特定用户名不会获得管理权限。
 
 ---
 
@@ -364,4 +382,4 @@ $env:RAG_DEMO_EXPOSE_CAPTCHA = "1"   # 需用该环境变量重启后端，脚�
 
 - 结构化知识（表格问答、SQL Agent）、Graph RAG（实体关系图谱检索）
 - 多轮检索决策（Agentic RAG：检索-反思-再检索）
-- 权限隔离到知识库级共享、问答反馈闭环（点赞/纠错回流微调检索）
+- 问答反馈闭环（点赞/纠错回流微调检索）

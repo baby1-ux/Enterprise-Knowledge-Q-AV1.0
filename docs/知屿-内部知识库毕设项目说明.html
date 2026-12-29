@@ -34,11 +34,8 @@ ol{padding-left:1.5em}li{margin-bottom:10px}small{font-size:13px;color:#526863}
 <p>按图片填写验证码，点击图片可刷新。两个预置账号仅供本机演示。首次初始化会建立人事与行政、财务制度、信息技术支持三个共享库，内含六份虚构资料。请勿上传真实敏感信息或把演示版暴露到公网。</p>
 <h3>重启电脑后</h3>
 <p>在 PowerShell 中切换到项目根目录，执行下面的命令。等待终端显示 Vite 的访问地址，保持窗口开启。手动启动时可按 Ctrl+C 结束服务。</p>
-<pre>Set-Location -LiteralPath 'D:\作业\python\RAG\资料共享\rag实战'
-$env:npm_config_cache='D:\ai_demo\缓存\codex\npm'
-$env:RAG_VITE_CACHE='D:\ai_demo\缓存\codex\rag-local\vite-graduation'
-npm.cmd run dev:demo</pre>
-<p>本机已有 Python 虚拟环境和前端依赖。换电脑时需准备 Python 3.10 以上、uv 和 Node.js 18 以上，在项目根目录执行 <code>uv sync --extra dev</code> 与 <code>npm.cmd --prefix frontend ci</code>。迁移时保留根目录的 package.json、scripts/dev.js 和 scripts/py.js。</p>
+<pre>npm.cmd run dev:demo</pre>
+<p>首次安装需准备 Python 3.10 以上、uv 和 Node.js 18 以上。在项目根目录执行 <code>uv sync --extra dev --no-install-project</code> 与 <code>npm.cmd --prefix frontend ci</code>。正式模式需要单独配置数据库和模型，详见仓库 README。</p>
 <h3>数据与备份</h3>
 <p>Windows 默认目录为 <code>D:\ai_demo\缓存\codex\rag-graduation</code>。其中 <code>demo.db</code> 保存用户、授权、文档分块、收藏与会话，<code>uploads</code> 保存原文件。停服后整体备份该目录。不要把它当作临时文件清理。通过环境变量 <code>RAG_DEMO_DIR</code> 可指定演示数据目录。</p>
 <aside>演示服务每次重新启动时会生成新的签名密钥，需要重新登录。内存向量索引会从已保存的分块恢复，编辑和启停状态会保留。旧版 data/local 和正式 MySQL 数据不会自动导入。</aside>
@@ -63,18 +60,24 @@ npm.cmd run dev:demo</pre>
 <article><header><span>知屿　/　技术实现</span><span>04　检索与问答</span></header>
 <h2>从上传文档到核对出处</h2>
 <p>前端采用 Vue 3、Pinia、Vue Router 和 Element Plus。后端使用 FastAPI、SQLAlchemy 和 Pydantic。前端通过 HTTP 读写数据，通过 SSE 接收检索结果与回答片段。</p>
-<pre>文档上传 → 文件解析 → 文本分块 → 向量化 → 写入检索索引
-用户提问 → 身份校验 → 可读知识库交集 → 检索与分块复核
-         → 本地摘录或模型生成 → 引用定位 → 反馈与会话导出</pre>
+<p><a href="../知屿RAG问答流程图.pdf">打开完整问答流程图（PDF）</a></p>
+<pre>文档上传 → 提取文本 → 父子分块 → 子块向量化与入库
+普通问答 → 校验权限 → 标准问答 → 个人缓存 → 意图分类
+         → 按需检索、还原父块与重排 → 生成回答并保存引用
+跨库调研 → 拆题 → 各项独立检索和补查 → 汇总证据及未命中项</pre>
+<h3>正式模式如何决定是否检索</h3>
+<p>管理员可以在“系统管理 → 标准问答”按库导入 Excel。命中标准问答或有效个人历史回答时直接返回。没有选择可读库时使用通用回答。</p>
+<p>选库后未命中时，由本地三层中文 BERT 在通用问答、直接检索、假设答案检索、子问题检索和回溯检索之间选择。置信度低于 80%、超过 96 个分词或模型不可用时，DeepSeek 接手分类和规划。后三种检索策略还需 DeepSeek 生成查询。</p>
+<p>答辩时可用同一主题对比“论文的字数要求是多少？”和“论文格式、字数、提交时间分别是什么？”。选择有资料的库，关闭跨库调研，在新会话里提问，观察回复下方的实际路径。跨库调研单独规划最多四项，直接列出原文证据。</p>
 <table><tr><th>环节</th><th>离线答辩模式</th><th>完整 RAG 模式</th></tr>
 <tr><td>启动</td><td><code>npm.cmd run dev:demo</code></td><td><code>npm.cmd run dev</code></td></tr>
-<tr><td>存储</td><td>SQLite 与内存向量索引</td><td>MySQL 与 Milvus</td></tr>
-<tr><td>检索</td><td>哈希向量，混合模式结合余弦相似度与词项重合度</td><td>按配置使用 DashScope 向量模型、稠密或混合检索，可选重排</td></tr>
+<tr><td>存储</td><td>SQLite 与内存向量索引</td><td>MySQL 与 Milvus，Redis 缓存个人回答编号</td></tr>
+<tr><td>检索</td><td>哈希向量，混合模式结合余弦相似度与词项重合度</td><td>默认通义向量与 BM25 混合检索，多个父块候选时按原问题重排</td></tr>
 <tr><td>回答</td><td>按中文相邻双字、英文单词等匹配原句，找不到时提示换关键词</td><td>将问题、上下文和引用交给 DeepSeek 兼容模型生成回答</td></tr>
-<tr><td>依赖</td><td>无需 Docker 或云端密钥。限文本型 PDF、MD、Markdown、TXT、DOCX、PPTX</td><td>需检查数据库、向量服务、外部模型密钥与网络。图片 OCR 另依赖相关服务</td></tr></table>
+<tr><td>依赖</td><td>无需 Docker 或云端密钥。限文本型 PDF、MD、Markdown、TXT、DOCX、PPTX</td><td>另支持旧版 DOC 和图片 OCR。需准备外部模型密钥，启用本地分类还需单独放置模型文件</td></tr></table>
 <h3>代码与数据表</h3>
 <p><code>backend/app/services/permission_service.py</code> 统一计算访问权限。<code>kb_service.py</code> 处理文档与分块。<code>chat_service.py</code> 处理检索、流式回答、历史与导出。<code>extractive.py</code> 实现离线摘录。前端入口在 <code>frontend/src/views</code>。</p>
-<p>用户与角色通过 user_roles 关联。knowledge_bases 通过 kb_roles、kb_members 保存授权。documents 与 chunks 表示文档和分块。favorites 以用户和文档组成联合主键。chat_sessions 和 chat_messages 保存会话与引用。</p>
+<p>用户与角色通过 user_roles 关联。knowledge_bases 通过 kb_roles、kb_members 保存授权。documents 与 chunks 表示文档和分块。favorites 以用户和文档组成联合主键。chat_sessions 和 chat_messages 保存会话、引用与处理路径。standard_qa 保存标准问答，question_answers 关联个人可复用的问答消息。</p>
 <aside>正式环境需先备份数据库，配置 MySQL、Milvus、RAG_SECRET_KEY、DEEPSEEK_API_KEY 和 DASHSCOPE_API_KEY。运行 <code>node scripts/py.js scripts/create_admin.py</code> 交互创建新的管理员。关闭调试与验证码明文输出。使用外部服务前，确认组织允许发送相关资料，并评估调用费用。</aside>
 </article>
 <article><header><span>知屿　/　现场演示</span><span>05　答辩流程</span></header>
@@ -98,9 +101,9 @@ npm.cmd run dev:demo</pre>
 <tr><td>访问一致性</td><td>列表与详情的读写判断不统一，旧回答仍可能包含已撤权的引用</td><td>按可读范围过滤检索、收藏、带引用的历史、模型上下文和导出</td></tr>
 <tr><td>本地演示</td><td>依赖外部模型，重启后内存索引丢失</td><td>从保存的分块恢复索引，支持离线原文匹配</td></tr></table>
 <h3>已完成的验证</h3>
-<p>pytest 共 199 项通过，2 项依赖真实外部服务的测试跳过。前端 Vite 生产构建通过。独立演示实例完成两组接口冒烟测试，覆盖注册审批、角色隔离、批量上传、非法格式拒绝、分块查询、问答、反馈和 Markdown 导出。</p>
-<p>使用 Edge 验证了新用户申请、管理员批准、上传会议室文档、普通用户提问、原文定位和只读限制。工作台在 320、390、768、820、1024、1440 像素宽度下未检测到横向溢出。新增回归用例位于 <code>tests/test_internal_workspace.py</code>。</p>
+<p>代码版本 <code>208c0c4</code> 的离线测试通过 231 项，跳过 2 项真实服务集成测试。前端 Vite 构建通过。</p>
+<p>本地 BERT 在 150 条合成测试题中分类正确 141 条，准确率 94.00%，宏平均 F1 为 94.02%。按 80% 阈值采纳 145 条，其中 138 条正确。其余 5 条触发兜底，未计入 DeepSeek 的分类结果。</p>
 <h3>答辩中需要说明的限制</h3>
-<p>离线模式不运行生成式大模型，对同义改写和多轮推理能力有限。完整模式尚未做真实 MySQL、Milvus、DeepSeek 和 DashScope 联调。本次未评测真实语料上的准确率、并发吞吐或生产安全性。提交时不要附带 .env、真实凭证、日志和私有资料。</p>
+<p>离线模式不运行生成式大模型，对同义改写和多轮推理能力有限。上述离线测试不包含真实服务联调。意图分类准确率不能代表系统回答准确率。本次未评测真实语料上的准确率、并发吞吐或生产安全性。提交时不要附带 .env、真实凭证、日志和私有资料。</p>
 <small>功能设计参考 <a href="https://github.com/1Panel-dev/MaxKB">MaxKB</a> 的知识库组织方式与 <a href="https://github.com/infiniflow/ragflow">RAGFlow</a> 的引用核验思路。此次沿用原项目技术栈，未引入上述仓库源码。截图及制度文本均来自本地教学场景。</small>
 </article></body></html>
