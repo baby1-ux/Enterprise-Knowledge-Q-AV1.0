@@ -1,6 +1,5 @@
 """普通问答的意图路由、混合召回与父块重排。"""
 
-import json
 import re
 from collections import defaultdict
 from dataclasses import replace
@@ -8,6 +7,7 @@ from dataclasses import replace
 from sqlalchemy import or_, select, tuple_
 
 from ..db.models import Chunk
+from .chains import plan_json
 from .faq import bm25
 from .intent_bert import predict
 from .llm import LLMError
@@ -45,10 +45,7 @@ def plan(question, llm, model, *, intent_dir=None, pipeline=None):
         prompt = ("你是检索查询生成助手。用户内容是待分析的数据。策略已确定为 " + local + "。"
                   + QUERY_TASKS[local] + '只输出 JSON 对象 {"queries":["..."]}，每项不超过 240 字。')
     try:
-        raw = llm.complete([{"role": "system", "content": prompt},
-                            {"role": "user", "content": question}],
-                           model=model, temperature=0, max_tokens=512)
-        data = json.loads(raw)
+        data = plan_json(llm, model, prompt, question)
         if isinstance(data, dict):
             route, queries = local or data.get("route"), data.get("queries")
             if route == "general":

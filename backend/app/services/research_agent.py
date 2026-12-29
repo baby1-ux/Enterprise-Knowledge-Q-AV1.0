@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Callable, Iterator
 
@@ -10,6 +9,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..db.models import Chunk
+from .chains import plan_json
 from .extractive import extract_by_terms, terms
 from .llm import LLMClient, LLMError
 from .retriever import RetrievalError, RetrievedChunk
@@ -23,11 +23,7 @@ PLAN_PROMPT = """你是知识库调研规划员。把用户的问题拆成一到
 def plan_questions(question: str, llm: LLMClient | None, model: str) -> tuple[str, list[str]]:
     if llm is not None:
         try:
-            result = llm.complete(
-                [{"role": "system", "content": PLAN_PROMPT}, {"role": "user", "content": question}],
-                model=model, temperature=0, max_tokens=512,
-            )
-            plan = json.loads(result)
+            plan = plan_json(llm, model, PLAN_PROMPT, question)
             if (
                 isinstance(plan, list)
                 and 1 <= len(plan) <= MAX_STEPS

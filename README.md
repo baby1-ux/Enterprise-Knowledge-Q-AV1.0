@@ -60,6 +60,18 @@
 
 多个知识库共用 Milvus 的 `rag_chunks` 集合，按可读的 `kb_id` 过滤。切换到本地 BERT 只改变提问时的分类方式，无需重建已有文档向量。
 
+### LangChain 在问答流程中的作用
+
+项目使用 [LangChain Core](https://pypi.org/project/langchain-core/) 的消息模板与 LCEL（LangChain 表达式语言）编排在线模型调用，不依赖 LangGraph。代码入口为 [chains.py](backend/app/services/chains.py) 和 [prompt.py](backend/app/services/prompt.py)。
+
+| 调用时机 | 链的职责 |
+| --- | --- |
+| BERT 需要查询生成、DeepSeek 兜底或跨库调研拆题 | `plan_json` 将指令和问题组成消息，调用 DeepSeek 并严格解析 JSON。普通问答和调研分别校验结果，失败时各自按规则处理 |
+| 打开查询改写开关 | `rewrite` 生成改写文本，默认关闭 |
+| 在线生成回答 | `stream_answer` 按问题类型准备系统提示词、可用引用和已过滤的会话历史，返回原客户端的增量迭代器。前端仍通过 SSE 接收回答 |
+
+标准问答和个人缓存命中时直接返回。权限过滤、BERT 五分类、召回、重排及调研补查仍由项目原有服务处理。链调用关闭 LangSmith 追踪，不需要另配密钥。升级时在项目根目录执行 `uv sync --frozen --extra dev --no-install-project`，重启后端即可，无需重新训练或重建向量。
+
 ### 从 Excel 导入标准问答
 
 管理员在「系统管理 → 标准问答」下载模板，选择目标知识库并上传单工作表的 `.xlsx` 文件。第一行保留「问题」「标准答案」，从第二行起每行一对。每批最多 1000 行、2 MiB，问题不超过 512 字，答案不超过 8000 字。带前导零的编号请按文本填写。公式、缺项或同表重复问题会使整批取消，并显示错误行号。库内同题默认跳过，勾选更新后可替换答案，其他条目不变。
@@ -278,7 +290,7 @@ python -m pytest tests/ -v                            # 全部用例（SQLite + 
 python -m pytest tests/ -v -m "not integration"       # 排除集成用例
 ```
 
-代码版本 `208c0c4` 共收集 233 项测试，离线运行通过 231 项，跳过 2 项真实服务集成测试。前端 Vite 构建通过。测试数量与模型的分类准确率分别统计。
+接入 LangChain Core 后共收集 237 项测试，离线运行通过 235 项，跳过 2 项真实服务集成测试。测试数量与模型的分类准确率分别统计。
 
 上线前的真实链路自检（会真实调用接口，消耗额度）：
 
@@ -304,6 +316,7 @@ python -m pytest tests/ -v -m "not integration"       # 排除集成用例
 | `tests/test_captcha.py` | 验证码生成、渲染、一次性校验、过期 |
 | `tests/test_settings.py` | YAML 加载、环境变量展开（DeepSeek / DashScope 两套 Key）、占位 Key 识别、路径与连接串 |
 | `tests/test_splitter.py` | 切块上限、重叠、页码保留、非法参数 |
+| `tests/test_langchain.py` | 消息顺序、规划 JSON 校验、查询改写、流式传递与异常处理 |
 | `tests/test_intent_bert.py` | 本地分类、置信度和降级路径 |
 | `tests/test_answer_pipeline.py` | 查询规划、个人问答复用和父块检索 |
 | `tests/test_standard_qa.py` | Excel 导入校验、权限与标准答案匹配 |

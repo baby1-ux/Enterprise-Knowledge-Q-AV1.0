@@ -15,16 +15,14 @@ from ..core.logging import get_logger
 from ..db.models import ChatMessage, ChatSession, Chunk, Document, KnowledgeBase, QuestionAnswer, User
 from ..db.session import session_scope
 from ..schemas.common import format_datetime
-from . import answer_pipeline
+from . import answer_pipeline, chains
 from .faq import FAQ
 from .standard_qa import lookup_standard
 from .llm import LLMClient, LLMError, get_llm
 from .permission_service import PermissionService
 from .prompt import (
     ContextItem,
-    build_messages,
     format_context,
-    build_rewrite_messages,
     session_title_from_question,
 )
 from .retriever import RetrievalError, Retriever, RetrievedChunk, get_retriever
@@ -489,14 +487,11 @@ class ChatService:
                 elif offline:
                     stream = self._excerpts(retrieved, kb_ids)
                 else:
-                    messages = build_messages(
-                        question=question, items=context_items, history=history,
+                    stream = chains.stream_answer(
+                        self.llm, question, items=context_items, history=history,
+                        general=pipeline.get("route") == "general",
                         app_name=self.settings.app.name, max_chars=self.settings.rag.context.max_chars,
-                    )
-                    if pipeline.get("route") == "general":
-                        messages[0]["content"] = "你是智能助手，请用简体中文直接回答通用问题。不要假称查阅过知识库或编造引用。"
-                    stream = self.llm.stream_chat(
-                        messages, model=model, temperature=temperature, top_p=top_p, max_tokens=max_tokens,
+                        model=model, temperature=temperature, top_p=top_p, max_tokens=max_tokens,
                     )
                 for delta in stream:
                     if not delta:
@@ -596,9 +591,7 @@ class ChatService:
         if not self.settings.rag.query_rewrite.enabled:
             return question
         try:
-            rewritten = self.llm.complete(
-                build_rewrite_messages(question), model=model, temperature=0.1, max_tokens=256
-            )
+            rewritten = chains.rewrite(self.llm, model, question)
             rewritten = " ".join(rewritten.split())
             if rewritten and len(rewritten) <= 200:
                 logger.info("问题改写：%s -> %s", question[:50], rewritten[:80])

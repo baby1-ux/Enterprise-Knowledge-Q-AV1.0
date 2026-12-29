@@ -5,7 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence
 
+from langchain_core.messages import convert_to_openai_messages
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+
 DEFAULT_APP_NAME = "企业知识库智能问答"
+
+# 只将固定占位符作为模板，资料、问题和规划指令中的 JSON 花括号均作为原文传入。
+CHAT_PROMPT = ChatPromptTemplate.from_messages([
+    ("system", "{instructions}"),
+    MessagesPlaceholder("history", optional=True),
+    ("human", "{question}"),
+])
+GENERAL_PROMPT = "你是智能助手，请用简体中文直接回答通用问题。不要假称查阅过知识库或编造引用。"
 
 SYSTEM_PROMPT = """你是「{app_name}」的智能助手，服务对象是企业内部员工与客户。
 你的任务是依据提供的【参考资料】准确回答用户问题，帮助用户快速获得可信的企业知识。
@@ -43,6 +54,8 @@ QUERY_REWRITE_PROMPT = """你是检索查询改写助手。请把用户的口语
 
 用户问题：{question}
 改写结果："""
+
+_REWRITE = ChatPromptTemplate.from_messages([("human", QUERY_REWRITE_PROMPT)])
 
 
 @dataclass
@@ -101,23 +114,24 @@ def build_messages(
     history: Sequence[dict[str, str]] | None = None,
     app_name: str = DEFAULT_APP_NAME,
     max_chars: int = 6000,
+    *,
+    general: bool = False,
 ) -> list[dict[str, str]]:
     """组装发给大模型的消息列表：系统提示词 + 历史对话 + 当前问题。"""
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": build_system_prompt(items, app_name=app_name, max_chars=max_chars)}
-    ]
+    instructions = GENERAL_PROMPT if general else build_system_prompt(items, app_name=app_name, max_chars=max_chars)
+    turns = []
     for message in history or []:
         role = message.get("role")
         content = (message.get("content") or "").strip()
         if role in ("user", "assistant") and content:
-            messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": question.strip()})
-    return messages
+            turns.append({"role": role, "content": content})
+    messages = CHAT_PROMPT.format_messages(instructions=instructions, history=turns, question=question.strip())
+    return convert_to_openai_messages(messages)
 
 
 def build_rewrite_messages(question: str) -> list[dict[str, str]]:
     """构建问题改写消息。"""
-    return [{"role": "user", "content": QUERY_REWRITE_PROMPT.format(question=question.strip())}]
+    return convert_to_openai_messages(_REWRITE.format_messages(question=question.strip()))
 
 
 def session_title_from_question(question: str, limit: int = 20) -> str:
