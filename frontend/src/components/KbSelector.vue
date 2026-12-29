@@ -78,7 +78,7 @@ defineExpose({ reload: loadKnowledgeBases })
       <el-option v-for="kb in kbs" :key="kb.id" :label="kb.name" :value="kb.id">
         <div class="kb-option">
           <span class="kb-option-name ellipsis">{{ kb.name }}</span>
-          <span class="kb-option-meta">{{ kb.doc_count ?? 0 }} 文档 · {{ kb.chunk_count ?? 0 }} 分块</span>
+          <span class="kb-option-meta">{{ kb.doc_count ?? 0 }} 文档 · {{ kb.chunk_count ?? 0 }} 分块<span v-if="kb.standard_count"> · {{ kb.standard_count }} 问答</span></span>
         </div>
       </el-option>
       <template #empty>

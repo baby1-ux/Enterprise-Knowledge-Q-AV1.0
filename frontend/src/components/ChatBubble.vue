@@ -21,6 +21,32 @@ const copied = ref(false)
 
 const role = computed(() => props.message?.role || 'assistant')
 const citations = computed(() => props.message?.citations || [])
+const answerPath = computed(() => {
+  const p = props.message.pipeline
+  if (!p) return ''
+  const names = {
+    standard: '管理员标准问答',
+    redis: 'Redis 高频问答', bm25: 'BM25 高频问答', general: '通用问答',
+    direct: '直接检索', hyde: '假设答案检索', step_back: '回溯检索', subqueries: '子问题检索'
+  }
+  const steps = [names[p.route]]
+  if (p.classifier) {
+    const confidence = typeof p.confidence === 'number' ? ' ' + (p.confidence * 100).toFixed(1) + '%' : ''
+    if (p.classifier === 'bert') steps.unshift('本地 BERT' + confidence)
+    else if (p.classifier === 'rules') steps.unshift('规则兜底')
+    else if (p.fallback === 'low_confidence') steps.unshift('BERT' + confidence + ' → DeepSeek 兜底')
+    else steps.unshift(p.fallback ? 'DeepSeek 兜底' : 'DeepSeek 分类')
+  }
+  if (p.route === 'subqueries') steps.push(p.queries + ' 个子问题')
+  if (p.recall) {
+    steps.push({ hybrid: '向量 + BM25', dense: '稠密检索', keyword: '仅 BM25' }[p.recall])
+    steps.push(p.children + ' 个子块 → ' + p.parents + ' 个父块')
+  }
+  if (p.degraded) steps.push(p.recall ? '部分检索失败' : '检索失败，未使用资料')
+  if (p.rerank === 'ok') steps.push('已重排')
+  if (p.rerank === 'fallback') steps.push('重排不可用，保留召回顺序')
+  return steps.filter(Boolean).join(' · ')
+})
 
 /** 服务端消息 id（流式消息在 start 事件后才有，本地历史消息直接用 id） */
 const serverMessageId = computed(() => props.message?.message_id ?? props.message?.id ?? null)
@@ -124,6 +150,7 @@ async function copyContent() {
         <div v-else-if="message.stopped" class="bubble-note">已停止生成</div>
       </div>
 
+      <div v-if="answerPath" class="bubble-note">{{ answerPath }}</div>
       <!-- 引用来源 -->
       <div v-if="citations.length" class="citations">
         <button type="button" class="citations-toggle" @click="open = !open">
@@ -138,7 +165,8 @@ async function copyContent() {
               <span class="citation-index">{{ item.index ?? index + 1 }}</span>
               <div class="citation-main">
                 <div class="citation-line">
-                  <router-link class="citation-doc ellipsis" :title="item.doc_name"
+                  <span v-if="item.standard_id" class="citation-doc ellipsis">{{ item.doc_name }}</span>
+                  <router-link v-else class="citation-doc ellipsis" :title="item.doc_name"
                     :to="{ name: 'kb-chunks', params: { docId: item.doc_id }, query: { chunk: item.chunk_id, name: item.doc_name, kbId: item.kb_id } }">
                     {{ item.doc_name || '查看原文' }} ↗
                   </router-link>
@@ -146,7 +174,8 @@ async function copyContent() {
                     第 {{ item.page_no }} 页
                   </span>
                   <span v-if="item.kb_name" class="citation-tag is-kb">{{ item.kb_name }}</span>
-                  <span v-if="item.score === null" class="citation-score">关键词补查</span>
+                  <span v-if="item.standard_id" class="citation-score">标准答案</span>
+                  <span v-else-if="item.score === null" class="citation-score">关键词补查</span>
                   <span v-else class="citation-score">相似度 {{ formatScore(item.score) }}</span>
                 </div>
                 <p v-if="item.preview" class="citation-preview ellipsis-2">{{ item.preview }}</p>

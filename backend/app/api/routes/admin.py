@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from typing import Literal
 from fastapi import Body
 
 from ...core.config import Settings
-from ...core.errors import ForbiddenError, NotFoundError
+from ...core.errors import ForbiddenError, NotFoundError, ValidationError
 from ...core.logging import get_logger
 from ...db.models import KnowledgeBaseRole, Role, User
 from ...db.session import get_db
@@ -24,6 +24,7 @@ from ...schemas.permission import (
     readable_grants,
 )
 from ...services.permission_admin_service import PermissionAdminService
+from ...services import standard_qa
 from ..deps import get_current_user, get_settings_dep
 from ..helpers import dump, ok
 
@@ -42,6 +43,23 @@ def require_admin(current_user: User = Depends(get_current_user), db: Session = 
     """路由级管理员守卫：非 admin 直接 403。"""
     PermissionAdminService.ensure_admin(db, current_user)
     return current_user
+
+
+@router.get("/standard-qa/template", summary="下载标准问答模板", dependencies=[Depends(require_admin)])
+def standard_qa_template() -> Response:
+    return Response(standard_qa.template(),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=standard-qa.xlsx"})
+
+
+@router.post("/kb/{kb_id}/standard-qa/import", summary="批量导入标准问答", dependencies=[Depends(require_admin)])
+def import_standard_qa(
+    kb_id: int, file: UploadFile = File(...), overwrite: bool = Form(False), db: Session = Depends(get_db)
+) -> dict:
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise ValidationError("只支持 .xlsx 格式，请下载模板后填写")
+    data = file.file.read(standard_qa.MAX_BYTES + 1)
+    return ok(standard_qa.import_excel(db, kb_id, data, overwrite), "导入完成")
 
 
 # ============================================================ 角色

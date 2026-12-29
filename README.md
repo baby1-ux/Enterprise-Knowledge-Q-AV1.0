@@ -21,7 +21,7 @@
 | 文档解析 | PDF、PPTX、Markdown、TXT、DOC（Word 97–2003 正文及表格文字）、DOCX、图片（OCR）；按页/按标题保留来源位置；**批量上传**（单次最多 20 个，单文件失败不影响其它） |
 | 切块 | 中文友好的句子级切块，可配置切块大小与重叠大小（100~2000 / 0 ≤ overlap < size） |
 | 向量化 | 默认 DashScope `text-embedding-v4`（DeepSeek 无向量化接口）；可切本地 BGE-M3；离线哈希向量（免密钥演示） |
-| 检索 | 稠密检索（HNSW + COSINE）与 **混合检索**（稠密 + Milvus BM25 稀疏，WeightedRanker 融合）；可选 Rerank 重排；可选查询改写 |
+| 检索 | 稠密检索与混合检索（向量 + BM25），支持直接检索、假设答案、子问题、回溯检索，父块去重后重排 |
 | 知识检索 | **跨库分块搜索**：按内容关键字检索用户名下全部（或指定）知识库的分块，结果可跳转文档 |
 | 问答 | **DeepSeek** `deepseek-chat` 默认、`deepseek-reasoner` 可选，SSE 流式输出；支持温度 / topP / 最长输出 token / 历史对话轮数；多知识库同时检索 |
 | 跨库调研 Agent | 将复合问题拆成最多 4 项，逐项检索并按需补查，列出原文、出处和未命中项。可展开调研记录，支持离线答辩 |
@@ -41,17 +41,59 @@
 ─────────────────────────────                  ─────────────────────────────
 上传文件 (PDF/PPT/MD/图片/DOC/DOCX/TXT)         用户问题
     │                                              │
-    ├─ 解析器工厂按后缀路由                         ├─（可选）问题改写：LLM 扩展同义检索式
-    │  pypdf / python-pptx / 标题切分 / OCR         ├─ 向量化（embed_query）
-    ├─ 句子级切块（size + overlap）                 ├─ Milvus 检索
-    ├─ 批量向量化（embed_documents）                │   · dense：HNSW + COSINE
-    └─ 写入 Milvus：dense + content(BM25)          │   · hybrid：dense + sparse(BM25) → WeightedRanker
-       MySQL 记录 document / chunk 元数据          ├─（可选）Rerank 重排（gte-rerank / 本地 BGE）
-                                                   ├─ 阈值过滤 + TopK
+    ├─ 根据格式解析文字                             ├─ 校验知识库权限，读取会话
+    ├─ 在解析段落或页内切分父块                     ├─ 标准问答 → Redis → BM25 高频问题，命中则返回答案和来源
+    ├─ 父块拆成带重叠的子块                         ├─ 本地 BERT 五分类 → 低置信度由 DeepSeek 规划
+    ├─ 通义向量化子块并写入 Milvus                 ├─ 资料问题 → 直接 / 假设答案 / 子问题 / 回溯
+    └─ MySQL 记录子块文字及父块编号                 ├─ 向量 + BM25 双路召回（也可以选择纯稠密）
+                                                   ├─ 按父块编号回查有效正文、去重、用原问题重排
+                                                   ├─ 取 Top 5，再按上下文预算裁剪引用列表
                                                    ├─ 组装中文提示词（角色规则 + 参考资料[1..n] + 历史轮数）
                                                    ├─ DeepSeek 流式生成（SSE: start/retrieval/delta/done）
                                                    └─ 落库答案 + 引用信息，前端逐字渲染并可展开引用
 ```
+
+### 从 Excel 导入标准问答
+
+管理员在「系统管理 → 标准问答」下载模板，选择目标知识库并上传单工作表的 `.xlsx` 文件。第一行保留「问题」「标准答案」，从第二行起每行一对。每批最多 1000 行、2 MB，问题不超过 512 字，答案不超过 8000 字。带前导零的编号请按文本填写。公式、缺项或同表重复问题会使整批取消，并显示错误行号。库内同题默认跳过，勾选更新后可替换答案，其他条目不变。
+
+用户在普通问答中选中有阅读权限的库即可使用，无需先上传文档。忽略首尾空白、常见的“请问”前缀及结尾问号等标点后，问题一致便直接返回标准答案，不调用模型。多库同题会分库展示。未命中时继续个人高频问答和模型检索。跨库调研 Agent 仍按原文检索。
+
+### 本地 BERT 五分类
+
+普通问答选中可读知识库且未命中标准问答或个人缓存时，先对当前问题做本地分类。模型是基于 [HFL RBT3](https://huggingface.co/hfl/rbt3) 微调的三层中文 BERT，后端通过 ONNX Runtime 在 CPU 推理，无需显卡或联网下载。没有选库时直接使用通用问答，跨库调研和离线摘录保留原流程。
+
+| 标签 | 示例 | 规划阶段的操作 |
+|---|---|---|
+| general | 你好，你是谁？ | 跳过检索，直接生成回答 |
+| direct | 毕业论文的字数要求是多少？ | 原问题检索 |
+| hyde | 人工智能在教育领域有哪些应用？ | DeepSeek 生成假设答案，与原问题分别检索 |
+| subqueries | 论文的格式、字数和提交时间分别是什么？ | DeepSeek 拆为 2–4 个子问题 |
+| step_back | 我的论文只有8000字，可以提交吗？ | DeepSeek 提炼上位问题，与原问题分别检索 |
+
+置信度低于 0.80、输入超过 96 个分词（含特殊标记）、模型不可用时，DeepSeek 负责分类和检索规划。规划失败时，原有规则会尝试拆题或直接检索。普通回答正文仍由 DeepSeek 生成。回复下方及历史记录显示实际分类路径。例句“保修范围包括哪些部件”在本版模型中约为 71.1%，可用来观察兜底。演示前先确认没有命中缓存。
+
+**模型与语料** 位于 D 盘 `D:/ai_demo/缓存/codex/RAG/intent-bert`，没有打包进 Git。迁移时复制其中的 `model` 目录（含 intent.onnx、tokenizer.json、config.json），将 `RAG_INTENT_DIR` 指向新目录，安装项目依赖后重启后端。若要关闭本地分类，可把 `rag.intent_dir` 设为空字符串。
+
+**训练复现** 使用独立训练环境 Python 3.12、torch 2.5.1+cu121、transformers 4.49.0、tokenizers 0.21.4、numpy 2.2.6、msgpack 1.2.4、onnx 1.19.1、onnxruntime 1.31.1。训练目录下的 `rbt3/` 需保留上游版本 `0aa0527ff4170f29e1dfd3eb6ef60dc67e1bf75c` 的 config.json、vocab.txt、flax_model.msgpack。数据由同目录的 make_data.py 合成，dataset/ 内分 train.csv、validation.csv、test.csv，列名为 label、question。可复制到新目录后用下列命令训练，避免覆盖当前模型。
+
+```powershell
+$root = 'D:\ai_demo\缓存\codex\RAG\intent-bert'
+$env:PYTHONPATH = "$root\train-deps"
+$env:TEMP = $env:TMP = $root
+$env:HF_HUB_OFFLINE = '1'
+python -B scripts/train_intent.py $root
+```
+
+训练集 1,573 条，验证集 100 条，测试集 150 条。按验证集宏平均 F1 选取第 5 轮，温度系数 1.3。独立合成测试题上分类正确 141/150，宏平均 F1 为 0.9402。达到阈值的 145 条中正确 138 条，另有 5 条触发兜底。这些指标不包含 DeepSeek 兜底结果，也不能代表真实业务准确率。可在训练目录查看 metrics.json 和 predictions.csv。
+
+### 普通问答演示
+
+选中有文档的知识库，关闭跨库调研，使用混合检索。用文档中有明确答案的问题开新对话。回复下方会显示实际路径，刷新后仍可查看。可试用“入职材料和报销流程分别有哪些？”观察是否拆题，策略由模型选择。假设答案只用于检索，最终提示词只引用真实分块。
+
+在相同账号、库、模型及采样设置下，独立问题产生两次带有效引用的完整回答后，第三次相同提问可命中 Redis。也可给首次回答点赞，再开新会话提同一问题，观察 BM25 命中。系统在当前范围最近 500 条可复用问答里匹配，归一化分数须大于 0.85，且仅允许标点、语气词和预设的同义说法有差异。Redis 只保存一小时的消息编号，读取时复查来源。资料变更、撤权、追问或调研模式会限制复用。升级前的历史消息不参与统计。
+
+已有向量无需重建。旧文档按同文档同页每三个相邻子块推导父块。旧集合无原生 BM25 时，从授权范围读取已启用子块，在应用内计算 BM25 并按排名融合，耗时随分块数增加。重排服务不可用时保留原召回顺序。模型规划和重排会产生额外 API 调用。
 
 ### 跨库调研 Agent 答辩演示
 
@@ -71,7 +113,7 @@
 rag实战/
 ├── config.yaml                 # 主配置文件（数据库/向量库/模型/RAG 参数/OCR/验证码）
 ├── .env.example                # 环境变量样例（API Key、MySQL 密码、Milvus 地址）
-├── docker-compose.yml          # MySQL 8 + Milvus 2.5（含 etcd / MinIO）
+├── docker-compose.yml          # Redis 7 + MySQL 8 + Milvus 2.5（含 etcd / MinIO）
 ├── pyproject.toml              # 依赖与 pytest 配置
 ├── run.py                      # 后端启动脚本
 ├── package.json                # 根目录 npm 命令（dev/test/build，转发到前后端）
@@ -104,11 +146,11 @@ rag实战/
 
 > 环境要求：Python ≥ 3.10（推荐 3.12/3.13）、Node ≥ 18、Docker（MySQL / Milvus）。
 
-### 1. 启动 MySQL 与 Milvus
+### 1. 启动 Redis、MySQL 与 Milvus
 
 ```bash
 docker compose up -d          # 首次会拉取镜像
-docker compose ps             # mysql / etcd / minio / milvus 均为 healthy
+docker compose ps             # redis / mysql / etcd / minio / milvus 均为 healthy
 ```
 
 ### 2. 安装后端依赖
@@ -138,7 +180,8 @@ copy .env.example .env        # Windows；Linux/macOS 用 cp
 | `milvus.host` / `milvus.port` | Milvus 地址，默认 `127.0.0.1:19530` |
 | `embedding.provider` | `dashscope`（默认）/ `local_bge_m3` / `hash`（离线演示） |
 | `milvus.provider` | `milvus`（默认）/ `memory`（无需 Milvus，本地演示与单测） |
-| `rerank.enabled` | 是否开启重排（默认关闭） |
+| `rag.redis_url` | 本机 Redis 默认使用 16379 端口，留空或不可用时回退到数据库高频问答 |
+| `rerank.enabled` | 是否开启重排（项目配置默认开启 gte-rerank-v2） |
 | `rag.chunk.*` / `rag.retrieval.*` | 默认切块与检索参数 |
 | `captcha.debug_expose` | 仅调试用；生产请保持 `false` |
 

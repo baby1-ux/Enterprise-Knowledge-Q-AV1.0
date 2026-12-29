@@ -89,7 +89,7 @@ embedding:
 # 检索结果重排（Rerank）
 # ---------------------------------------------------------------------------
 rerank:
-  enabled: false                             # 默认关闭，开启后对召回结果重排
+  enabled: true                              # 对去重后的父块重排
   provider: "dashscope"                      # dashscope | local_bge
   model: "gte-rerank-v2"
   base_url: "https://dashscope.aliyuncs.com/api/v1"
@@ -125,6 +125,8 @@ llm:
 # RAG 检索参数
 # ---------------------------------------------------------------------------
 rag:
+  redis_url: "redis://127.0.0.1:16379/0"
+  intent_dir: "${RAG_INTENT_DIR:-D:/ai_demo/缓存/codex/RAG/intent-bert/model}"  # 留空时由 DeepSeek 规划
   chunk:
     size: 500                                # 默认切块大小（字符）
     overlap: 50                              # 默认重叠大小（字符）

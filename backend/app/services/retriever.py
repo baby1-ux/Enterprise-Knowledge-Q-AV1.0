@@ -60,6 +60,7 @@ class Retriever:
         alpha: float | None = None,
         score_threshold: float | None = None,
         use_rerank: bool | None = None,
+        candidates_only: bool = False,
     ) -> list[RetrievedChunk]:
         """检索与问题最相关的分块。"""
         query = (query or "").strip()
@@ -102,10 +103,10 @@ class Retriever:
             return []
 
         reranker = self.reranker if use_rerank is None else (self.reranker if use_rerank else None)
-        if reranker is not None and len(hits) > 1:
+        if not candidates_only and reranker is not None and len(hits) > 1:
             hits = self._rerank(query, hits, top_k)
 
-        selected = hits[:top_k]
+        selected = hits[:candidate_k if candidates_only else top_k]
         logger.info(
             "检索完成：query=%s, 模式=%s, 候选=%s, 返回=%s, 最高分=%.4f",
             query[:50],

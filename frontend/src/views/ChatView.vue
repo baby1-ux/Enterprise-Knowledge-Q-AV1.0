@@ -351,6 +351,7 @@ function mapCitations(chunks) {
   return chunks.map((chunk, index) => ({
     index: chunk.index ?? index + 1,
     chunk_id: chunk.chunk_id,
+      standard_id: chunk.standard_id,
     doc_id: chunk.doc_id,
     doc_name: chunk.doc_name,
     kb_id: chunk.kb_id,
@@ -441,6 +442,7 @@ async function handleSend() {
       onDone: (data) => {
         if (typeof data?.answer === 'string' && data.answer) assistant.content = data.answer
         assistant.finish_reason = data?.finish_reason || ''
+        assistant.pipeline = data?.pipeline
       },
       onError: (message) => {
         assistant.error = message || '大模型调用失败，请稍后重试'
@@ -526,7 +528,7 @@ onMounted(async () => {
     messages.value = []
     try {
       const kbs = await listKnowledgeBases()
-      kbIds.value = kbs.filter(k => route.query.kb ? k.id === Number(route.query.kb) : k.doc_count > 0).map(k => k.id)
+      kbIds.value = kbs.filter(k => route.query.kb ? k.id === Number(route.query.kb) : k.doc_count > 0 || k.standard_count > 0).map(k => k.id)
       question.value = String(route.query.ask || '').slice(0, 2000)
     } catch (error) {
       ElMessage.error(error.message)

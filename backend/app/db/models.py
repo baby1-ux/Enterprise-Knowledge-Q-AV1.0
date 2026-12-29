@@ -98,6 +98,7 @@ class Document(Base, TimestampMixin):
         String(16), nullable=False, default="hybrid", comment="解析时选择的检索方式"
     )
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="分块数量")
+    revision: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="分块内容版本")
 
     knowledge_base: Mapped[KnowledgeBase] = relationship(back_populates="documents")
     chunks: Mapped[list["Chunk"]] = relationship(
@@ -121,6 +122,7 @@ class Chunk(Base, TimestampMixin):
     )
     kb_id: Mapped[int] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="块序号，从 0 开始")
+    parent_index: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="文档内父块编号")
     content: Mapped[str] = mapped_column(Text, nullable=False, comment="分块文本")
     page_no: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="来源页码/幻灯片序号")
     enabled: Mapped[bool] = mapped_column(
@@ -194,6 +196,7 @@ class ChatMessage(Base, TimestampMixin):
     content: Mapped[str] = mapped_column(Text, nullable=False, comment="消息内容")
     citations: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True, comment="引用来源")
     research: Mapped[dict | None] = mapped_column(JSON, nullable=True, comment="调研计划与检索结果")
+    pipeline: Mapped[dict | None] = mapped_column(JSON, nullable=True, comment="本轮问答路径")
     feedback: Mapped[str | None] = mapped_column(
         String(16), nullable=True, comment="用户反馈 like / dislike，仅助手消息"
     )
@@ -204,7 +207,30 @@ class ChatMessage(Base, TimestampMixin):
         return f"<ChatMessage id={self.id} role={self.role!r}>"
 
 
+class StandardQA(Base, TimestampMixin):
+    """管理员发布的标准问答，随所属知识库删除。"""
+
+    __tablename__ = "standard_qa"
+    __table_args__ = (Index("uq_standard_qa_kb_question", "kb_id", "question_key", unique=True),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kb_id: Mapped[int] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False)
+    question_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    question: Mapped[str] = mapped_column(String(512), nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class QuestionAnswer(Base):
+    """只索引可独立复用且有来源的问答。删除会话时随消息一并清理。"""
+
+    __tablename__ = "question_answers"
+    answer_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id", ondelete="CASCADE"), primary_key=True)
+    question_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=False)
+    scope: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+
+
 __all__ = [
+    "StandardQA",
+    "QuestionAnswer",
     "User",
     "UserRole",
     "Role",

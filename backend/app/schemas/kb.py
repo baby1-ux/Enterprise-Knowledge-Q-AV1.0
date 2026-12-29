@@ -92,6 +92,7 @@ class KnowledgeBaseOut(TimestampSchema):
     access_type: str = "owner"
     can_write: bool = True
     doc_count: int = 0
+    standard_count: int = 0
     chunk_count: int = 0
     created_at: str | None = None
 

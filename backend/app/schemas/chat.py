@@ -103,6 +103,7 @@ class CitationOut(BaseModel):
     """回答引用来源。"""
 
     index: int = 0
+    standard_id: int | None = None
     chunk_id: int = 0
     doc_id: int = 0
     doc_name: str = ""
@@ -121,6 +122,7 @@ class MessageOut(TimestampSchema):
     content: str
     citations: list[CitationOut] = []
     research: dict | None = None
+    pipeline: dict | None = None
     feedback: str | None = None
     created_at: str | None = None
 

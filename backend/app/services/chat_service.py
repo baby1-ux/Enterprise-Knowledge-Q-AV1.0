@@ -12,14 +12,18 @@ from sqlalchemy.orm import Session
 from ..core.config import Settings, settings as current_settings
 from ..core.errors import NotFoundError, ValidationError
 from ..core.logging import get_logger
-from ..db.models import ChatMessage, ChatSession, Chunk, Document, KnowledgeBase, User
+from ..db.models import ChatMessage, ChatSession, Chunk, Document, KnowledgeBase, QuestionAnswer, User
 from ..db.session import session_scope
 from ..schemas.common import format_datetime
+from . import answer_pipeline
+from .faq import FAQ
+from .standard_qa import lookup_standard
 from .llm import LLMClient, LLMError, get_llm
 from .permission_service import PermissionService
 from .prompt import (
     ContextItem,
     build_messages,
+    format_context,
     build_rewrite_messages,
     session_title_from_question,
 )
@@ -210,6 +214,11 @@ class ChatService:
         if not self._visible_messages([message], self.perm.accessible_kb_ids()):
             raise NotFoundError("消息不存在")
         message.feedback = feedback
+        if feedback == "dislike" and (message.pipeline or {}).get("source_id"):
+            # 踩了复用回答时撤下对应的 FAQ，保留原会话和原始反馈。
+            source = self.db.get(QuestionAnswer, message.pipeline["source_id"])
+            if source:
+                self.db.delete(source)
         self.db.commit()
         self.db.refresh(message)
         logger.info("更新消息反馈：id=%s feedback=%s", message_id, feedback or "取消")
@@ -251,6 +260,8 @@ class ChatService:
                     page_text = f" 第 {citation.get('page_no')} 页" if citation.get("page_no") else ""
                     score = citation.get("score")
                     match = "关键词补查" if score is None else f"相似度 {score:.2f}"
+                    if citation.get("standard_id"):
+                        match = "标准问答"
                     lines.append(
                         f"- [{citation.get('index')}] {citation.get('doc_name', '未知文档')}"
                         f"（知识库：{citation.get('kb_name', '未知知识库')}{page_text}，{match}）"
@@ -309,12 +320,6 @@ class ChatService:
         每次请求进入时再次校验 KB 权限，防止历史会话里的 KB 被取消授权。
         """
         offline = self.settings.llm.provider == "extractive"
-        if not offline and not self.llm.configured:
-            yield "error", {
-                "message": "未配置 DeepSeek API Key，请在 config.yaml 的 llm.api_key（或环境变量 DEEPSEEK_API_KEY）中填写后重试"
-            }
-            return
-
         with session_scope() as db:
             session = db.get(ChatSession, request.session_id)
             if session is None or session.user_id != self.current_user.id:
@@ -356,6 +361,21 @@ class ChatService:
             # ---------------- 历史对话 ----------------
             history = self._load_history(db, session.id, history_rounds)
 
+            # 只有独立提问可以复用，历史追问、调研和离线摘录均不进入 FAQ。
+            faq = cached = None
+            pipeline = {}
+            previous = [m["content"] for m in history if m["role"] == "user"]
+            standalone = not history or set(previous) == {question}
+            if kb_ids and not request.research:
+                cached = lookup_standard(db, kb_ids, question)
+                source = "standard"
+            if not cached and kb_ids and not request.research and not offline and standalone and len(question) <= 256:
+                faq = FAQ(db, session, question, self.settings.rag.redis_url)
+                cached, source = faq.lookup()
+            if not cached and not offline and not self.llm.configured:
+                yield "error", {"message": "未配置 DeepSeek API Key，请检查模型配置"}
+                return
+
             # ---------------- 落库用户消息 ----------------
             user_message = ChatMessage(session_id=session.id, role="user", content=question, citations=None)
             db.add(user_message)
@@ -385,12 +405,33 @@ class ChatService:
                 )
                 return self._current_chunks(db, hits, kb_ids)
 
-            if request.research:
+            if cached:
+                pipeline = {"route": source}
+                if source != "standard":
+                    pipeline["source_id"] = cached.id
+            elif request.research:
                 agent = ResearchAgent(db, kb_ids, search)
                 yield from agent.run(question, None if offline else self.llm, model)
                 retrieved = agent.chunks
                 if agent.steps:
                     assistant_message.research = agent.snapshot()
+            elif kb_ids and not offline:
+                directory = self.settings.rag.intent_dir
+                route, queries = answer_pipeline.plan(
+                    question, self.llm, model, pipeline=pipeline,
+                    intent_dir=self.settings.resolve_path(directory) if directory else None,
+                )
+                pipeline.update(route=route, queries=len(queries))
+                if queries:
+                    if route == "direct":
+                        queries = [self._maybe_rewrite(question, model)]
+                    try:
+                        retrieved = answer_pipeline.retrieve(
+                            db, self.retriever, question, queries, kb_ids, retrieval_mode, pipeline
+                        )
+                    except RetrievalError as exc:
+                        retrieval_warning = str(exc)
+                        pipeline["degraded"] = True
             elif kb_ids:
                 try:
                     retrieved = search(self._maybe_rewrite(question, model))
@@ -399,11 +440,28 @@ class ChatService:
                     logger.warning("检索失败，降级为无上下文回答：%s", exc)
             else:
                 retrieval_warning = "未选择知识库"
+                if not offline:
+                    pipeline = {"route": "general"}
 
-            if offline and not agent:
+            if offline and not agent and not cached:
                 from .extractive import extract_passages
                 retrieved = extract_passages(question, retrieved)
-            citations = self._build_citations(db, retrieved)
+            citations = cached.citations if cached else self._build_citations(db, retrieved)
+            context_items = []
+            if not (cached or agent or offline):
+                # 引用列表只保留实际放进提示词的父块。
+                used = 0
+                for citation, chunk in zip(citations, retrieved):
+                    item = ContextItem(
+                        index=citation["index"], content=chunk.content, doc_name=citation["doc_name"],
+                        kb_name=citation["kb_name"], page_no=citation["page_no"], score=citation["score"],
+                    )
+                    used += len(format_context(item))
+                    if context_items and used > self.settings.rag.context.max_chars:
+                        break
+                    context_items.append(item)
+                citations = citations[:len(context_items)]
+            assistant_message.pipeline = pipeline or None
             if citations:
                 yield "retrieval", {"chunks": citations}
 
@@ -424,22 +482,19 @@ class ChatService:
                     logger.warning("保存部分回答失败", exc_info=True)
 
             try:
-                if agent:
+                if cached:
+                    stream = [cached.content]
+                elif agent:
                     stream = agent.report()
                 elif offline:
                     stream = self._excerpts(retrieved, kb_ids)
                 else:
-                    context_items = [
-                        ContextItem(
-                            index=citation["index"], content=chunk.content, doc_name=citation["doc_name"],
-                            kb_name=citation["kb_name"], page_no=citation["page_no"], score=citation["score"],
-                        )
-                        for citation, chunk in zip(citations, retrieved)
-                    ]
                     messages = build_messages(
                         question=question, items=context_items, history=history,
                         app_name=self.settings.app.name, max_chars=self.settings.rag.context.max_chars,
                     )
+                    if pipeline.get("route") == "general":
+                        messages[0]["content"] = "你是智能助手，请用简体中文直接回答通用问题。不要假称查阅过知识库或编造引用。"
                     stream = self.llm.stream_chat(
                         messages, model=model, temperature=temperature, top_p=top_p, max_tokens=max_tokens,
                     )
@@ -464,10 +519,17 @@ class ChatService:
             # ---------------- 落库助手消息 ----------------
             assistant_message.content = answer
             assistant_message.citations = citations or []
+            indexable = (faq and not cached and answer and not error_message and citations
+                         and any(f"[{c['index']}]" in answer for c in citations)
+                         and not pipeline.get("degraded") and "未找到相关内容" not in answer)
+            if indexable:
+                db.add(QuestionAnswer(scope=faq.scope, question_id=user_message.id, answer_id=assistant_message.id))
             if first_round and session.name in ("", DEFAULT_SESSION_NAME):
                 session.name = session_title_from_question(question)
             db.commit()
 
+            if indexable and faq.repeat:
+                faq.remember(assistant_message.id)
             if error_message:
                 yield "error", {"message": error_message, "partial": answer}
                 return
@@ -483,6 +545,7 @@ class ChatService:
                 "finish_reason": "stop",
                 "retrieval_warning": retrieval_warning,
                 "citation_count": len(citations),
+                "pipeline": assistant_message.pipeline,
             }
 
     # ------------------------------------------------------------------ 内部方法
@@ -604,6 +667,7 @@ def message_to_dict(message: ChatMessage) -> dict:
         "content": message.content,
         "citations": citations,
         "research": message.research,
+        "pipeline": message.pipeline,
         "feedback": message.feedback,
         "created_at": format_datetime(message.created_at),
     }

@@ -22,6 +22,7 @@ class TextChunk:
     content: str
     chunk_index: int = 0
     page_no: int | None = None
+    parent_index: int | None = None
 
 
 class TextSplitter:
@@ -50,11 +51,13 @@ class TextSplitter:
     def split_blocks(self, blocks: list[ParsedBlock]) -> list[TextChunk]:
         """把多个解析块切块，并保留每块的页码信息。"""
         chunks: list[TextChunk] = []
-        index = 0
+        parent_splitter = TextSplitter(self.chunk_size * 3, 0)
+        parent_index = 0
         for block in blocks:
-            for content in self.split_text(block.text):
-                chunks.append(TextChunk(content=content, chunk_index=index, page_no=block.page_no))
-                index += 1
+            for parent in parent_splitter.split_text(block.text):
+                for content in self.split_text(parent):
+                    chunks.append(TextChunk(content, len(chunks), block.page_no, parent_index))
+                parent_index += 1
         logger.debug("切块完成：块数=%s，切块大小=%s，重叠=%s", len(chunks), self.chunk_size, self.chunk_overlap)
         return chunks
 

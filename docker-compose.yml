@@ -1,10 +1,22 @@
 # =============================================================================
-# 一键启动 MySQL + Milvus（含 etcd / MinIO 依赖）
+# 一键启动 Redis + MySQL + Milvus（含 etcd / MinIO 依赖）
 #   启动：docker compose up -d
 #   停止：docker compose down
 #   清空数据：docker compose down -v
 # =============================================================================
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: rag-redis
+    ports:
+      - "127.0.0.1:16379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   mysql:
     image: mysql:8.0
     container_name: rag-mysql

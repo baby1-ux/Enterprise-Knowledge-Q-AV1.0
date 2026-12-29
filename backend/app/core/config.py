@@ -214,6 +214,8 @@ class ContextConfig(BaseModel):
 class RagConfig(BaseModel):
     """RAG 流水线整体参数。"""
 
+    redis_url: str = ""
+    intent_dir: str = ""
     chunk: ChunkConfig = Field(default_factory=ChunkConfig)
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
     query_rewrite: QueryRewriteConfig = Field(default_factory=QueryRewriteConfig)

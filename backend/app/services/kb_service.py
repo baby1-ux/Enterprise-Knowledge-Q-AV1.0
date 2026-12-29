@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..core.config import Settings, settings as current_settings
 from ..core.errors import AppError, ForbiddenError, NotFoundError, ValidationError
 from ..core.logging import get_logger
-from ..db.models import ChatSession, Chunk, Document, KnowledgeBase, User
+from ..db.models import ChatSession, Chunk, Document, KnowledgeBase, StandardQA, User
 from ..db.session import session_scope
 from ..schemas.common import format_datetime
 from .embedding import EmbeddingError, get_embedder
@@ -95,6 +95,10 @@ class KnowledgeBaseService:
                 .group_by(Document.kb_id)
             ).all()
         )
+        standard_counts = dict(self.db.execute(
+            select(StandardQA.kb_id, func.count(StandardQA.id))
+            .where(StandardQA.kb_id.in_(kb_ids)).group_by(StandardQA.kb_id)
+        ).all())
         chunk_counts = dict(
             self.db.execute(
                 select(Chunk.kb_id, func.count(Chunk.id)).where(Chunk.kb_id.in_(kb_ids)).group_by(Chunk.kb_id)
@@ -104,6 +108,7 @@ class KnowledgeBaseService:
             knowledge_base_to_dict(
                 kb,
                 doc_count=int(doc_counts.get(kb.id, 0)),
+                standard_count=standard_counts.get(kb.id, 0),
                 chunk_count=int(chunk_counts.get(kb.id, 0)),
                 can_write=self.perm.can_write(kb),
                 access_type=_access_type(kb, self.perm),
@@ -504,6 +509,7 @@ class KnowledgeBaseService:
         """编辑分块内容并重新向量化。"""
         chunk = self.get_chunk_for_write(chunk_id)
         chunk.content = content.strip()
+        chunk.document.revision = uuid.uuid4().hex
         self.db.flush()
         try:
             self._sync_chunk_vector(chunk)
@@ -519,6 +525,7 @@ class KnowledgeBaseService:
         """启用/禁用分块（禁用的分块不参与检索）。"""
         chunk = self.get_chunk_for_write(chunk_id)
         chunk.enabled = bool(enabled)
+        chunk.document.revision = uuid.uuid4().hex
         self.db.flush()
         try:
             self._sync_chunk_vector(chunk)
@@ -544,6 +551,7 @@ class KnowledgeBaseService:
         if document is not None:
             remain = self.db.scalar(select(func.count(Chunk.id)).where(Chunk.document_id == document_id)) or 0
             document.chunk_count = int(remain)
+            document.revision = uuid.uuid4().hex
         self.db.commit()
         logger.info("删除分块成功：id=%s", chunk_id)
 
@@ -622,6 +630,7 @@ class KnowledgeBaseService:
                         document_id=doc_id,
                         kb_id=document.kb_id,
                         chunk_index=chunk.chunk_index,
+                        parent_index=chunk.parent_index,
                         content=chunk.content,
                         page_no=chunk.page_no,
                         enabled=True,
@@ -644,6 +653,7 @@ class KnowledgeBaseService:
 
                 document.status = "success"
                 document.chunk_count = len(records)
+                document.revision = uuid.uuid4().hex
                 document.error_message = ""
                 db.commit()
 
@@ -701,6 +711,7 @@ def knowledge_base_to_dict(
     doc_count: int = 0,
     chunk_count: int = 0,
     *,
+    standard_count: int = 0,
     can_write: bool = False,
     access_type: str = "owner",
     owner_id: int | None = None,
@@ -716,6 +727,7 @@ def knowledge_base_to_dict(
         "access_type": access_type,
         "can_write": can_write,
         "doc_count": doc_count,
+        "standard_count": standard_count,
         "chunk_count": chunk_count,
         "created_at": format_datetime(kb.created_at),
     }

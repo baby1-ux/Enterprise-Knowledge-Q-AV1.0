@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { http } from '@/api/request'
 import { listKnowledgeBases } from '@/api/kb'
+import StandardQaImport from '@/components/StandardQaImport.vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -229,7 +230,7 @@ onMounted(async () => {
     <div class="page-head">
       <div>
         <h1 class="page-title">系统管理</h1>
-        <p class="page-subtitle">审批新成员，管理账号状态和知识库访问权限</p>
+        <p class="page-subtitle">管理成员、知识库权限和标准问答</p>
       </div>
     </div>
 
@@ -298,6 +299,9 @@ onMounted(async () => {
             </template>
           </el-table-column>
         </el-table>
+      </el-tab-pane>
+      <el-tab-pane label="标准问答" name="standard-qa" lazy>
+        <StandardQaImport />
       </el-tab-pane>
     </el-tabs>
 

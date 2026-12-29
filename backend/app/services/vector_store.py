@@ -77,6 +77,10 @@ class MilvusVectorStore:
         self._ready = False
         self._bm25_ready = True
 
+    @property
+    def native_bm25(self) -> bool:
+        return self._ready and self._bm25_ready
+
     # ------------------------------------------------------------------ 连接
     @property
     def client(self):
@@ -130,20 +134,8 @@ class MilvusVectorStore:
                         f"向量集合 {self.collection} 的维度为 {existing}，与当前配置 {dim} 不一致，"
                         "请修改 config.yaml 中的 milvus.collection 名称或清空集合后重试"
                     )
-                # 检测旧集合：存在 sparse 字段但缺少 BM25 函数，会导致 upsert 失败，
-                # 直接删除并重建为稠密向量集合，避免旧数据阻塞后续写入。
-                if self._has_sparse_field(client) and not self._has_bm25_function(client):
-                    logger.warning(
-                        "集合 %s 存在 sparse 字段但缺少 BM25 函数，将删除并重建为稠密向量集合",
-                        self.collection,
-                    )
-                    try:
-                        client.drop_collection(self.collection)
-                    except Exception as drop_exc:  # noqa: BLE001
-                        logger.warning("删除旧集合失败：%s", drop_exc)
-                    self._create_collection(client, dim)
-                else:
-                    self._bm25_ready = self._has_bm25_function(client)
+                # 已有集合保留原向量，缺少原生 BM25 时在问答层补充关键词召回。
+                self._bm25_ready = self._has_bm25_function(client)
             else:
                 self._create_collection(client, dim)
             self._ready = True
@@ -161,14 +153,6 @@ class MilvusVectorStore:
                 dimension = params.get("dim")
                 return int(dimension) if dimension else None
         return None
-
-    def _has_sparse_field(self, client) -> bool:
-        try:
-            info = client.describe_collection(self.collection)
-        except Exception as exc:  # pragma: no cover
-            logger.warning("读取集合信息失败：%s", exc)
-            return False
-        return any(item.get("name") == "sparse" for item in info.get("fields", []))
 
     def _has_bm25_function(self, client) -> bool:
         try:
@@ -192,12 +176,8 @@ class MilvusVectorStore:
             logger.info("已创建向量集合（稠密 + BM25 混合）：%s，维度=%s", self.collection, dimension)
         except Exception as exc:  # pragma: no cover - 依赖 Milvus 版本
             logger.warning("创建混合检索集合失败，降级为仅稠密向量：%s", exc)
-            if client.has_collection(self.collection):
-                try:
-                    client.drop_collection(self.collection)
-                except Exception:  # noqa: BLE001
-                    pass
-            self._do_create(client, dimension, with_sparse=False)
+            if not client.has_collection(self.collection):
+                self._do_create(client, dimension, with_sparse=False)
             self._bm25_ready = False
             logger.info("已创建向量集合（仅稠密）：%s，维度=%s", self.collection, dimension)
 
@@ -235,7 +215,6 @@ class MilvusVectorStore:
             schema.add_field(
                 field_name="sparse",
                 datatype=DataType.SPARSE_FLOAT_VECTOR,
-                nullable=True,
             )
             schema.add_function(
                 Function(
@@ -246,7 +225,7 @@ class MilvusVectorStore:
                 )
             )
             index_params.add_index(
-                field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="IP", params={}
+                field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25", params={}
             )
 
         client.create_collection(collection_name=self.collection, schema=schema, index_params=index_params)
@@ -372,7 +351,7 @@ class MilvusVectorStore:
         sparse_request = AnnSearchRequest(
             data=[query_text],
             anns_field="sparse",
-            param={"metric_type": "IP"},
+            param={"metric_type": "BM25"},
             limit=limit,
             expr=expr,
         )
