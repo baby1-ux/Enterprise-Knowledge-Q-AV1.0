@@ -7,6 +7,7 @@ from pathlib import Path
 from ...core.config import Settings, settings as current_settings
 from ...core.logging import get_logger
 from .base import BaseParser, ParseError, ParsedBlock
+from .doc_parser import DocParser
 from .docx_parser import DocxParser
 from .image_parser import ImageParser
 from .markdown_parser import MarkdownParser, TextParser
@@ -24,6 +25,7 @@ def _build_registry(cfg: Settings | None = None) -> dict[str, BaseParser]:
         PptxParser(),
         MarkdownParser(),
         TextParser(),
+        DocParser(),
         DocxParser(),
         ImageParser(cfg),
     ]

@@ -11,7 +11,11 @@ def terms(text):
 
 
 def extract_passages(question, chunks):
-    keywords = terms(question)
+    return extract_by_terms(terms(question), chunks)
+
+
+def extract_by_terms(keywords, chunks):
+    """在候选分块内匹配原句，允许调研时先去除泛化问法。"""
     ranked = []
     for chunk in chunks:
         sentences = re.split(r"(?<=[。！？])|\n+", chunk.content)

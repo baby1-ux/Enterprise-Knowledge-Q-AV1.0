@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js'
+import ResearchProgress from './ResearchProgress.vue'
 
 /**
  * 消息气泡组件
@@ -112,6 +113,8 @@ async function copyContent() {
 
     <div class="bubble-body">
       <div class="bubble-card">
+        <ResearchProgress v-if="message.research" :research="message.research" :citations="citations" :streaming="message.streaming" />
+        <span v-else-if="message.planning && message.streaming" role="status">正在拆分调研问题…</span>
         <div v-if="role === 'assistant'" class="markdown-body" v-html="renderedHtml"></div>
         <div v-else class="bubble-plain">{{ message.content }}</div>
 
@@ -143,7 +146,8 @@ async function copyContent() {
                     第 {{ item.page_no }} 页
                   </span>
                   <span v-if="item.kb_name" class="citation-tag is-kb">{{ item.kb_name }}</span>
-                  <span class="citation-score">相似度 {{ formatScore(item.score) }}</span>
+                  <span v-if="item.score === null" class="citation-score">关键词补查</span>
+                  <span v-else class="citation-score">相似度 {{ formatScore(item.score) }}</span>
                 </div>
                 <p v-if="item.preview" class="citation-preview ellipsis-2">{{ item.preview }}</p>
               </div>

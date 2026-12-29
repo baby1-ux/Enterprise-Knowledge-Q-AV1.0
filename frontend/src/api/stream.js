@@ -3,7 +3,7 @@ import { buildApiUrl, getToken, handleUnauthorized } from './request'
 /**
  * SSE 流式问答（对应 docs/API.md 6.7）
  *
- * 协议：text/event-stream，事件按 start → retrieval → delta(多次) → done | error 顺序下发。
+ * 协议：text/event-stream，事件按 start → [agent…] → retrieval → delta(多次) → done | error 顺序下发。
  * 解析要点：
  * 1. 跨网络分片粘包：使用缓冲区 + '\n\n' 分隔符切分事件块；
  * 2. 一个事件块内可能包含多行 data:，按规范用 '\n' 拼接；
@@ -13,9 +13,10 @@ import { buildApiUrl, getToken, handleUnauthorized } from './request'
  */
 
 /**
- * @param {object} payload 请求体 { session_id, question, kb_ids?, model?, temperature?, top_p?, max_tokens?, history_rounds?, retrieval_mode? }
+ * @param {object} payload 请求体 { session_id, question, research?, kb_ids?, model?, temperature?, top_p?, max_tokens?, history_rounds?, retrieval_mode? }
  * @param {object} handlers 事件回调
  * @param {(data: object) => void} [handlers.onStart] 收到 start
+ * @param {(data: object) => void} [handlers.onAgent] 调研进度快照
  * @param {(data: object) => void} [handlers.onRetrieval] 收到 retrieval（命中分块）
  * @param {(content: string, data: object) => void} [handlers.onDelta] 收到一段增量文本
  * @param {(data: object) => void} [handlers.onDone] 收到 done（正常结束）
@@ -24,7 +25,7 @@ import { buildApiUrl, getToken, handleUnauthorized } from './request'
  * @returns {Promise<{ aborted: boolean, finished: boolean }>}
  */
 export async function streamChat(payload, handlers = {}) {
-  const { onStart, onRetrieval, onDelta, onDone, onError, signal } = handlers
+  const { onStart, onAgent, onRetrieval, onDelta, onDone, onError, signal } = handlers
 
   const headers = {
     'Content-Type': 'application/json',
@@ -120,6 +121,9 @@ export async function streamChat(payload, handlers = {}) {
     switch (event) {
       case 'start':
         onStart?.(parsed || {})
+        break
+      case 'agent':
+        onAgent?.(parsed)
         break
       case 'retrieval':
         onRetrieval?.(parsed || {})

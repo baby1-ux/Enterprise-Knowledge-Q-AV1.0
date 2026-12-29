@@ -6,7 +6,7 @@ import { uploadDocument, uploadDocumentsBatch } from '@/api/kb'
 
 /**
  * 上传文档对话框
- * - 支持 pdf / ppt / pptx / md / markdown / txt / 图片 / docx
+ * - 支持格式由后端 /health 接口提供
  * - 支持多选批量上传（单次最多 20 个，单个文件失败不影响其它文件）
  * - 可配置切块大小、重叠大小、检索方式（dense 稠密 / hybrid 混合）
  * - 提交后由父组件负责轮询解析进度

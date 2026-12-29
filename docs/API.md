@@ -300,6 +300,8 @@ Authorization: Bearer <access_token>
 ```
 
 - `session_id` 必填；`kb_ids`/`model` 及其他参数可选，缺省使用会话已保存的值。
+- `research` 为本轮可选布尔值，默认 `false`。设为 `true` 时，跨库调研 Agent 只查询已选且当前可读的知识库。没有可读库时提示选择，普通问答行为保持不变。
+- 调研模式在 `start` 和 `retrieval` 之间发送 `agent` 进度快照。按本轮问题规划最多 4 项，逐项检索，必要时按关键词补查一次。历史消息的 `research` 字段保存最终快照，普通消息为空。关键词补查的引用分数为 `null`。
 - 响应为 `text/event-stream`（前端用 `fetch` + `ReadableStream` 解析，`Accept: text/event-stream`）。
 - 事件顺序：
 
@@ -325,6 +327,15 @@ data: {"message":"大模型调用失败：……"}
 
 - 前端必须以 `done` 或 `error` 作为结束标志；`delta` 累积为最终答案。
 - 若会话不存在/不属于当前用户 → HTTP 404；无可用知识库分块时仍会正常回答，并提示未检索到相关内容。
+
+调研进度示例
+
+```
+event: agent
+data: {"planner":"rules","steps":[{"query":"入职带什么","status":"found","refs":[1],"retried":false},{"query":"宠物托管有补贴吗","status":"retrying","refs":[],"retried":true}]}
+```
+
+`planner` 取 `model` 或 `rules`。每项的 `status` 为等待（`pending`）、检索（`searching`）、补查（`retrying`）、匹配（`found`）、未找到（`missing`）或检索异常且补查无结果（`failed`）。`refs` 对应本次回答的引用编号，`retried` 表示是否补查。
 
 ### 6.8 导出会话（Markdown）
 

@@ -58,7 +58,7 @@ def test_init_db_adds_missing_columns(tmp_path: Path) -> None:
         init_db(cfg)
 
         columns = _column_names("chat_messages")
-        assert "feedback" in columns
+        assert {"feedback", "research"} <= columns
         assert {"id", "session_id", "role", "content", "citations", "created_at"} <= columns
 
         # 3. 已有数据不受影响

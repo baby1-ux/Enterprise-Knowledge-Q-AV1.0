@@ -143,7 +143,7 @@ def stream_chat(
 ) -> StreamingResponse:
     """基于所选知识库检索并流式生成回答。
 
-    响应为 text/event-stream，事件：start / retrieval / delta / done / error。
+    响应为 text/event-stream，事件：start / agent（仅调研）/ retrieval / delta / done / error。
     """
     # 先校验会话归属与模型合法性：不通过时直接返回 404 / 400，避免建立无意义的流式连接
     validator = ChatService(db, cfg, current_user=current_user)

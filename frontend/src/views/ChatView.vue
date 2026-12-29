@@ -36,6 +36,7 @@ const messagesLoading = ref(false)
 const kbIds = ref([])
 
 const question = ref('')
+const research = ref(false)
 const sending = ref(false)
 const streaming = ref(false)
 const savingParams = ref(false)
@@ -48,11 +49,15 @@ const listRef = ref(null)
 let abortController = null
 
 // 空状态示例问题
-const sampleQuestions = [
+const sampleQuestions = computed(() => research.value ? [
+  '入职当天要带什么？如何申请 VPN 权限？差旅报销需要哪些材料？',
+  '设备怎么领用？设备归还前要做什么？',
+  '请假如何申请？宠物托管有补贴吗？'
+] : [
   '差旅报销需要哪些材料？',
   '新员工入职要带什么？',
   '如何申请 VPN 权限？'
-]
+])
 
 /* ------------------------------ 派生状态 ------------------------------ */
 
@@ -364,6 +369,10 @@ async function handleSend() {
     return
   }
   if (streaming.value) return
+  if (research.value && !kbIds.value.length) {
+    ElMessage.warning('跨库调研需要先选择知识库')
+    return
+  }
 
   // 没有会话时自动创建一个，保证对话链路连续
   let sessionId = currentSessionId.value
@@ -376,6 +385,7 @@ async function handleSend() {
   const payload = {
     session_id: sessionId,
     question: text,
+    research: research.value,
     kb_ids: kbIds.value,
     ...buildParamsPayload()
   }
@@ -395,6 +405,7 @@ async function handleSend() {
   const assistant = reactive({
     id: `local-assistant-${Date.now()}`,
     role: 'assistant',
+    planning: payload.research,
     content: '',
     citations: [],
     streaming: true,
@@ -414,10 +425,16 @@ async function handleSend() {
         // 保留稳定的本地 key，服务端消息 id 单独存放，避免气泡重挂载
         if (data?.assistant_message_id) assistant.message_id = data.assistant_message_id
       },
+      onAgent: (data) => {
+        assistant.research = data
+        assistant.planning = false
+        scrollToBottom()
+      },
       onRetrieval: (data) => {
         assistant.citations = mapCitations(data?.chunks)
       },
       onDelta: (delta) => {
+        assistant.planning = false
         assistant.content += delta
         scrollToBottom()
       },
@@ -622,8 +639,11 @@ onBeforeUnmount(() => {
         <!-- 空状态 -->
         <div v-else-if="!messages.length" class="chat-welcome">
           <div class="welcome-icon">✦</div>
-          <h2 class="welcome-title">今天想了解点什么？</h2>
-          <p class="welcome-sub">
+          <h2 class="welcome-title">{{ research ? '想一起查清哪些问题？' : '今天想了解点什么？' }}</h2>
+          <p v-if="research" class="welcome-sub">
+            用问号或分号分隔，最多查四项。每项都能核对出处，没找到的会单独标明。
+          </p>
+          <p v-else class="welcome-sub">
             {{ offline ? '本地检索会摘录匹配的原句，点击引用可核对文档。' : '选择知识库后提问，点击回答下方的引用即可核对原文。' }}
           </p>
           <div class="welcome-samples">
@@ -644,7 +664,7 @@ onBeforeUnmount(() => {
       <footer class="chat-composer">
         <div v-if="!kbIds.length" class="composer-hint">
           <span class="hint-dot"></span>
-          {{ offline ? '请先选择知识库' : '未选择知识库，将使用通用模型回答' }}
+          {{ offline || research ? '请先选择知识库' : '未选择知识库，将使用通用模型回答' }}
         </div>
 
         <div class="composer-box">
@@ -654,17 +674,18 @@ onBeforeUnmount(() => {
             :autosize="{ minRows: 2, maxRows: 6 }"
             resize="none"
             maxlength="2000"
-            placeholder="输入问题开始对话，Enter 发送，Shift + Enter 换行"
+            :placeholder="research ? '一次查 1–4 项，用问号或分号分隔，例如：入职要带什么？VPN 怎么申请？' : '输入问题开始对话，Enter 发送，Shift + Enter 换行'"
             class="composer-input"
             @keydown="handleKeydown"
           />
           <div class="composer-actions">
+            <el-switch v-model="research" :disabled="streaming" active-text="跨库调研 Agent" aria-label="跨库调研 Agent" />
             <span class="composer-count">{{ question.length }} / 2000</span>
             <el-button v-if="streaming" class="stop-btn" @click="stopGenerating()">
               <span class="stop-dot"></span>停止生成
             </el-button>
             <el-button v-else type="primary" class="btn-gradient send-btn" :loading="sending" @click="handleSend">
-              发送
+              {{ research ? '开始调研' : '发送' }}
             </el-button>
           </div>
         </div>
@@ -1105,18 +1126,17 @@ onBeforeUnmount(() => {
 }
 
 .composer-count {
+  margin-left: auto;
   font-size: 11px;
   color: var(--text-muted);
 }
 
 .send-btn {
-  margin-left: auto;
   min-width: 88px;
   border-radius: 999px;
 }
 
 .stop-btn {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1185,5 +1205,10 @@ onBeforeUnmount(() => {
   .chat-toolbar .kb-selector { flex:1; }
   .toolbar-right { width:100%; justify-content:flex-end; flex-wrap:wrap; }
   .toolbar-warning { display:none; }
+}
+@media (max-width: 480px) {
+  .composer-count { display: none; }
+  .composer-actions { justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+  .composer-actions :deep(.el-switch__label) { font-size: 12px; margin-left: 6px; }
 }
 </style>

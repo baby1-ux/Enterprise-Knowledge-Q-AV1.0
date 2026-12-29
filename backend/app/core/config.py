@@ -57,6 +57,7 @@ class AppConfig(BaseModel):
             ".md",
             ".markdown",
             ".txt",
+            ".doc",
             ".docx",
             ".png",
             ".jpg",

@@ -109,7 +109,7 @@ class CitationOut(BaseModel):
     kb_id: int = 0
     kb_name: str = ""
     page_no: int | None = None
-    score: float = 0.0
+    score: float | None = 0.0
     preview: str = ""
 
 
@@ -120,6 +120,7 @@ class MessageOut(TimestampSchema):
     role: str
     content: str
     citations: list[CitationOut] = []
+    research: dict | None = None
     feedback: str | None = None
     created_at: str | None = None
 
@@ -144,6 +145,7 @@ class ChatStreamRequest(SessionParamsMixin):
     """流式问答请求。"""
 
     session_id: int = Field(..., ge=1, description="会话 ID")
+    research: bool = Field(False, description="仅本轮启用跨库调研 Agent")
     question: str = Field(..., min_length=1, max_length=4000, description="用户问题")
     kb_ids: list[int] | None = Field(None, description="本次使用的知识库（覆盖会话配置）")
 

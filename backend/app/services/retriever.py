@@ -26,7 +26,7 @@ class RetrievedChunk:
     doc_id: int
     kb_id: int
     content: str
-    score: float = 0.0
+    score: float | None = 0.0  # 关键词补查没有向量相似度
     page_no: int | None = None
 
     def preview(self, length: int = 60) -> str:

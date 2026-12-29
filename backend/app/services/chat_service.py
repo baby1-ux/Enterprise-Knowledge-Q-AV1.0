@@ -24,6 +24,7 @@ from .prompt import (
     session_title_from_question,
 )
 from .retriever import RetrievalError, Retriever, RetrievedChunk, get_retriever
+from .research_agent import ResearchAgent
 
 logger = get_logger("chat_service")
 
@@ -238,7 +239,7 @@ class ChatService:
             if message.role == "user":
                 lines.append(f"## 🧑 用户")
             else:
-                lines.append("## 🤖 助手")
+                lines.append("## 跨库调研 Agent" if message.research else "## 🤖 助手")
             lines.append("")
             lines.append(message.content)
             lines.append("")
@@ -248,9 +249,11 @@ class ChatService:
                 lines.append("")
                 for citation in citations:
                     page_text = f" 第 {citation.get('page_no')} 页" if citation.get("page_no") else ""
+                    score = citation.get("score")
+                    match = "关键词补查" if score is None else f"相似度 {score:.2f}"
                     lines.append(
                         f"- [{citation.get('index')}] {citation.get('doc_name', '未知文档')}"
-                        f"（知识库：{citation.get('kb_name', '未知知识库')}{page_text}，相似度 {citation.get('score', 0):.2f}）"
+                        f"（知识库：{citation.get('kb_name', '未知知识库')}{page_text}，{match}）"
                     )
                 lines.append("")
         return "\n".join(lines).strip() + "\n"
@@ -301,7 +304,7 @@ class ChatService:
     def stream_answer(self, request) -> Iterator[tuple[str, dict]]:
         """流式回答问题，产出 (event, data) 事件。
 
-        事件顺序：start → retrieval → delta… → done（异常时为 error）。
+        事件顺序：start → [agent…] → retrieval → delta… → done（异常时为 error）。
         本方法自行管理数据库会话，避免长连接期间请求级会话被回收。
         每次请求进入时再次校验 KB 权限，防止历史会话里的 KB 被取消授权。
         """
@@ -374,58 +377,35 @@ class ChatService:
             # ---------------- 检索 ----------------
             retrieved: list[RetrievedChunk] = []
             retrieval_warning = ""
-            if kb_ids:
+            agent = None
+
+            def search(query: str) -> list[RetrievedChunk]:
+                hits = self.retriever.retrieve(
+                    query=query, kb_ids=kb_ids, top_k=self.settings.rag.retrieval.top_k, mode=retrieval_mode,
+                )
+                return self._current_chunks(db, hits, kb_ids)
+
+            if request.research:
+                agent = ResearchAgent(db, kb_ids, search)
+                yield from agent.run(question, None if offline else self.llm, model)
+                retrieved = agent.chunks
+                if agent.steps:
+                    assistant_message.research = agent.snapshot()
+            elif kb_ids:
                 try:
-                    query = self._maybe_rewrite(question, model)
-                    retrieved = self.retriever.retrieve(
-                        query=query,
-                        kb_ids=kb_ids,
-                        top_k=self.settings.rag.retrieval.top_k,
-                        mode=retrieval_mode,
-                    )
+                    retrieved = search(self._maybe_rewrite(question, model))
                 except RetrievalError as exc:
                     retrieval_warning = str(exc)
                     logger.warning("检索失败，降级为无上下文回答：%s", exc)
             else:
                 retrieval_warning = "未选择知识库"
 
-            # 数据库为最终依据，避免已停用、已删除或尚未同步的向量泄漏旧内容。
-            if retrieved:
-                rows = db.scalars(select(Chunk).where(
-                    Chunk.id.in_([hit.chunk_id for hit in retrieved]),
-                    Chunk.kb_id.in_(kb_ids), Chunk.enabled.is_(True),
-                ))
-                current = {(c.id, c.kb_id, c.document_id): c.content for c in rows}
-                retrieved = [
-                    replace(hit, content=current[key]) for hit in retrieved
-                    if (key := (hit.chunk_id, hit.kb_id, hit.doc_id)) in current
-                ]
-            if offline:
+            if offline and not agent:
                 from .extractive import extract_passages
                 retrieved = extract_passages(question, retrieved)
             citations = self._build_citations(db, retrieved)
             if citations:
                 yield "retrieval", {"chunks": citations}
-
-            context_items = [
-                ContextItem(
-                    index=citation["index"],
-                    content=chunk.content,
-                    doc_name=citation["doc_name"],
-                    kb_name=citation["kb_name"],
-                    page_no=citation["page_no"],
-                    score=citation["score"],
-                )
-                for citation, chunk in zip(citations, retrieved)
-            ]
-
-            messages = build_messages(
-                question=question,
-                items=context_items,
-                history=history,
-                app_name=self.settings.app.name,
-                max_chars=self.settings.rag.context.max_chars,
-            )
 
             # ---------------- 流式生成 ----------------
             answer_parts: list[str] = []
@@ -444,13 +424,25 @@ class ChatService:
                     logger.warning("保存部分回答失败", exc_info=True)
 
             try:
-                stream = self.llm.stream_chat(
-                    messages,
-                    model=model,
-                    temperature=temperature,
-                    top_p=top_p,
-                    max_tokens=max_tokens,
-                ) if not offline else self._excerpts(retrieved, kb_ids)
+                if agent:
+                    stream = agent.report()
+                elif offline:
+                    stream = self._excerpts(retrieved, kb_ids)
+                else:
+                    context_items = [
+                        ContextItem(
+                            index=citation["index"], content=chunk.content, doc_name=citation["doc_name"],
+                            kb_name=citation["kb_name"], page_no=citation["page_no"], score=citation["score"],
+                        )
+                        for citation, chunk in zip(citations, retrieved)
+                    ]
+                    messages = build_messages(
+                        question=question, items=context_items, history=history,
+                        app_name=self.settings.app.name, max_chars=self.settings.rag.context.max_chars,
+                    )
+                    stream = self.llm.stream_chat(
+                        messages, model=model, temperature=temperature, top_p=top_p, max_tokens=max_tokens,
+                    )
                 for delta in stream:
                     if not delta:
                         continue
@@ -494,6 +486,21 @@ class ChatService:
             }
 
     # ------------------------------------------------------------------ 内部方法
+    @staticmethod
+    def _current_chunks(db: Session, hits: list[RetrievedChunk], kb_ids: list[int]) -> list[RetrievedChunk]:
+        """数据库为最终依据，避免已停用、已删除或尚未同步的向量泄漏旧内容。"""
+        if not hits:
+            return []
+        rows = db.scalars(select(Chunk).where(
+            Chunk.id.in_([hit.chunk_id for hit in hits]),
+            Chunk.kb_id.in_(kb_ids), Chunk.enabled.is_(True),
+        ))
+        current = {(c.id, c.kb_id, c.document_id): c.content for c in rows}
+        return [
+            replace(hit, content=current[key]) for hit in hits
+            if (key := (hit.chunk_id, hit.kb_id, hit.doc_id)) in current
+        ]
+
     @staticmethod
     def _excerpts(chunks, kb_ids):
         if not kb_ids:
@@ -563,7 +570,7 @@ class ChatService:
                     "kb_id": chunk.kb_id,
                     "kb_name": kb.name if kb else "未知知识库",
                     "page_no": chunk.page_no,
-                    "score": round(float(chunk.score), 4),
+                    "score": round(float(chunk.score), 4) if chunk.score is not None else None,
                     "preview": chunk.preview(),
                 }
             )
@@ -596,6 +603,7 @@ def message_to_dict(message: ChatMessage) -> dict:
         "role": message.role,
         "content": message.content,
         "citations": citations,
+        "research": message.research,
         "feedback": message.feedback,
         "created_at": format_datetime(message.created_at),
     }
